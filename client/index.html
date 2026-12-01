@@ -34,6 +34,15 @@
         color: #6B7280;
         font-size: 14px;
       }
+      #app-loader button {
+        border: 0;
+        border-radius: 6px;
+        background: #7C3AED;
+        color: white;
+        padding: 12px 20px;
+        font: inherit;
+        cursor: pointer;
+      }
       @keyframes spin { to { transform: rotate(360deg); } }
       @media (prefers-color-scheme: dark) {
         body { background: #111827; }
@@ -48,8 +57,17 @@
       <div id="app-loader">
         <div class="spinner"></div>
         <p>Loading...</p>
+        <button type="button" hidden onclick="window.location.reload()">Reload app</button>
       </div>
     </div>
+    <script>
+      // A restored page can reference a bundle the new deployment no longer serves.
+      // Keep recovery available even if React never starts.
+      setTimeout(function () {
+        var retry = document.querySelector('#app-loader button');
+        if (retry) retry.hidden = false;
+      }, 8000);
+    </script>
     <script type="module" src="/src/index.tsx"></script>
   </body>
 </html>

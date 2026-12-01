@@ -2,7 +2,7 @@ import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { WebSocketProvider, useWebSocket } from './contexts/WebSocketContext';
-import { PWAUpdateProvider, usePWAUpdate } from './contexts/PWAUpdateContext';
+import { PWAUpdateProvider } from './contexts/PWAUpdateContext';
 import { ToastProvider } from './contexts/ToastContext';
 import { SettingsProvider } from './contexts/SettingsContext';
 import { SmartCacheProvider } from './contexts/SmartCacheContext';
@@ -101,21 +101,6 @@ const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   }
 
   return <>{children}</>;
-};
-
-// PWA Update Notification Component
-const PWAUpdateWrapper: React.FC = () => {
-  const { showUpdateNotification, performUpdate } = usePWAUpdate();
-  
-  return (
-    <>
-      {showUpdateNotification && (
-        <PWAUpdateNotification
-          onUpdate={performUpdate}
-        />
-      )}
-    </>
-  );
 };
 
 // WebSocket Connection Wrapper - no longer blocks app, WebSocket connects in background
@@ -270,7 +255,7 @@ function App() {
                 </Route>
               </Routes>
             </div>
-            <PWAUpdateWrapper />
+            <PWAUpdateNotification />
               </Router>
               </ToastContainer>
             </PWAUpdateProvider>

@@ -1,10 +1,10 @@
 // Service Worker for Let My People Grow PWA
-// Generated on 2026-12-01T03:59:32.701Z
+// Generated on 2026-12-01T04:06:37.510Z
 // App Version: 2.4.3
-// Build Timestamp: 1796097572690
+// Build Timestamp: 1796097997508
 // This handles caching and update notifications
 
-const CACHE_NAME = 'let-my-people-grow-v2.4.3-1796097572690';
+const CACHE_NAME = 'let-my-people-grow-v2.4.3-1796097997508';
 const APP_VERSION = '2.4.3';
 const urlsToCache = [
   '/',
@@ -16,7 +16,7 @@ const urlsToCache = [
 
 // Helper: is this a Vite hashed asset? (e.g. /assets/index-BK91X8Ex.js)
 function isHashedAsset(url) {
-  return url.pathname.match(/\/assets\/.*-[a-zA-Z0-9]{8,}\.(js|css)$/);
+  return url.pathname.match(/\/assets\/.*-[a-zA-Z0-9_-]{8,}\.(js|css)$/);
 }
 
 // Minimal offline fallback page (inlined so it works even with empty cache)
@@ -25,18 +25,8 @@ const OFFLINE_HTML = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"
 // Install event - cache shell resources
 self.addEventListener('install', (event) => {
   console.log('Service Worker installing...', CACHE_NAME, 'Version:', APP_VERSION);
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => {
-        console.log('Opened cache:', CACHE_NAME);
-        return cache.addAll(urlsToCache);
-      })
-      .then(() => self.skipWaiting())
-      .catch((error) => {
-        console.warn('Precache failed, staying as waiting worker:', error);
-        // Do NOT call skipWaiting — old SW keeps serving from its cache
-      })
-  );
+  // Reject an incomplete install. A successful update waits for the user's tap.
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(urlsToCache)));
 });
 
 // Activate event - clean up old caches and take control immediately
@@ -47,7 +37,7 @@ self.addEventListener('activate', (event) => {
       caches.keys().then((cacheNames) => {
         return Promise.all(
           cacheNames.map((name) => {
-            if (name !== CACHE_NAME) {
+            if (name.startsWith('let-my-people-grow-v') && name !== CACHE_NAME) {
               console.log('Deleting old cache:', name);
               return caches.delete(name);
             }
@@ -83,14 +73,16 @@ self.addEventListener('fetch', (event) => {
   if (request.destination === 'document' || request.mode === 'navigate') {
     event.respondWith(
       fetch(request).then((response) => {
+        // The reverse proxy can respond before the new client container is ready.
+        if (response.status >= 500) throw new Error('App temporarily unavailable');
         if (response && response.status === 200) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put('/', clone));
-          self.registration.update();
+          self.registration.update().catch(() => {});
         }
         return response;
       }).catch(() => {
-        return caches.match('/').then((cached) => {
+        return caches.match('/', { cacheName: CACHE_NAME }).then((cached) => {
           return cached || new Response(OFFLINE_HTML, {
             status: 200,
             headers: { 'Content-Type': 'text/html' },
@@ -160,6 +152,6 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     console.log('Received SKIP_WAITING message');
-    self.skipWaiting();
+    event.waitUntil(self.skipWaiting());
   }
 });
