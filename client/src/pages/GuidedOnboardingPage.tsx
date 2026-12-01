@@ -16,7 +16,6 @@ function message(error: unknown) {
 function resumeState(status: GuidedOnboardingStatus, gatherings: GatheringType[]): GuidedOnboardingState {
   const state = status.state || { step: 'gathering' };
   if (!status.gatheringCount) return { ...state, step: 'gathering' };
-  if (state.step === 'invite' && !status.canFinish) return { ...state, step: 'people' };
   if (state.step === 'people' && !status.standardGatheringCount) return { ...state, step: 'invite' };
   if (state.step === 'gathering') {
     // The checkpoint still points at the previous gathering if the create
@@ -109,7 +108,7 @@ export default function GuidedOnboardingPage() {
     if (!alreadyCompleted) {
       if (!guided.canFinish) {
         setStatus(guided);
-        throw new Error('The saved gathering or people have changed. Go back to finish setting them up.');
+        throw new Error('Create an active gathering before finishing setup.');
       }
       await saveState({ ...latestState, step: 'invite', inviteDeferred });
       await onboardingAPI.complete();
@@ -144,7 +143,11 @@ export default function GuidedOnboardingPage() {
         <p className="text-sm font-medium text-green-700 dark:text-green-300">{lastGathering ? `${lastGathering.name} is ready.` : 'Your gathering is ready.'}</p>
         <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100">Want to create another gathering?</h2>
         <p className="text-gray-600 dark:text-gray-300">You can add more gatherings now or come back to them later.</p>
-        <div className="flex flex-wrap gap-3"><button disabled={busy} className={secondary} onClick={() => void transition('gathering')}>Create another gathering</button><button disabled={busy} className={primary} onClick={() => void transition(hasStandard ? 'people' : 'invite')}>{hasStandard ? 'Add people' : 'Continue'}</button></div>
+        <div className="flex flex-wrap items-center gap-3">
+          <button disabled={busy} className={secondary} onClick={() => void transition('gathering')}>Create another gathering</button>
+          <button disabled={busy} className={primary} onClick={() => void transition(hasStandard ? 'people' : 'invite')}>{hasStandard ? 'Add people' : 'Continue'}</button>
+          {hasStandard && <button disabled={busy} className="text-sm font-medium text-primary-700 underline dark:text-primary-300" onClick={() => void transition('invite')}>Add people later</button>}
+        </div>
       </div>}
       {state.step === 'people' && <OnboardingPeopleStep state={state} status={status} gatherings={gatherings.filter(group => group.attendanceType === 'standard')} onStateChange={saveState} onPeopleAdded={refreshPeople} onContinue={() => transition('invite')} onBack={() => transition('gathering-created')} />}
       {state.step === 'invite' && <div className="space-y-5">

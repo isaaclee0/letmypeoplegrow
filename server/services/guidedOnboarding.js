@@ -65,7 +65,7 @@ async function getOnboardingStatus(churchId, userId, query = Database.queryForCh
       gatheringCount,
       standardGatheringCount,
       populatedFamilyCount,
-      canFinish: gatheringCount > 0 && (standardGatheringCount === 0 || populatedFamilyCount > 0),
+      canFinish: gatheringCount > 0,
     },
   };
 }
@@ -140,9 +140,7 @@ function completeOnboarding(churchId, userId) {
       return {
         status: 409,
         code: 'GUIDED_ONBOARDING_INCOMPLETE',
-        error: guided.gatheringCount === 0
-          ? 'Create a gathering before finishing setup.'
-          : 'Add at least one family with an active member before finishing setup.',
+        error: 'Create a gathering before finishing setup.',
       };
     }
 

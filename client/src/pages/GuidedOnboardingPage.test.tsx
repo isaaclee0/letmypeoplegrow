@@ -40,18 +40,29 @@ it('finishes headcount setup without requiring a person or family', async () => 
 });
 
 it('offers people when any gathering tracks names, even if the last one is headcount', async () => {
-  guided.standardGatheringCount = 1; guided.canFinish = false;
+  guided.standardGatheringCount = 1;
   show();
   fireEvent.click(await screen.findByRole('button', { name: 'Add people' }));
   expect(await screen.findByText('People options')).toBeInTheDocument();
   expect(api.complete).not.toHaveBeenCalled();
 });
 
-it('does not offer invitations when resumed progress is ahead of saved people', async () => {
-  guided.state.step = 'invite'; guided.standardGatheringCount = 1; guided.canFinish = false;
+it('resumes invitations and opens attendance after skipping people for a standard gathering', async () => {
+  guided.state.step = 'invite'; guided.standardGatheringCount = 1;
+  api.getAll.mockResolvedValue({ data: { gatherings: [{ ...gathering, attendanceType: 'standard' }] } });
   show();
-  expect(await screen.findByText('People options')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Invite users' })).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole('button', { name: 'Not now' }));
+  expect(await screen.findByText('Attendance ready')).toBeInTheDocument();
+  expect(api.complete).toHaveBeenCalledOnce();
+});
+
+it('can go straight from a new standard gathering to invitations without opening the people step', async () => {
+  guided.standardGatheringCount = 1;
+  api.getAll.mockResolvedValue({ data: { gatherings: [{ ...gathering, attendanceType: 'standard' }] } });
+  show();
+  fireEvent.click(await screen.findByRole('button', { name: 'Add people later' }));
+  expect(await screen.findByRole('button', { name: 'Invite users' })).toBeEnabled();
+  expect(api.saveGuidedProgress).toHaveBeenCalledWith({ step: 'invite', lastGatheringId: 7 });
 });
 
 it('keeps a completion failure retryable without leaving setup', async () => {

@@ -36,7 +36,7 @@ export default function OnboardingPeopleStep({ state, status, gatherings, onStat
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const generation = useRef(0);
-  const [adding, setAdding] = useState(!status.canFinish);
+  const [adding, setAdding] = useState(status.populatedFamilyCount === 0);
   const [localChoices, setLocalChoices] = useState(state.provider === null);
   const [assignmentId, setAssignmentId] = useState<number | null>(gatherings.length === 1 ? gatherings[0].id : null);
   const [assignmentSkipped, setAssignmentSkipped] = useState(false);
@@ -107,7 +107,7 @@ export default function OnboardingPeopleStep({ state, status, gatherings, onStat
     {ready && <>
       {!adding && <>
         <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100">{people.length ? 'Your people are here' : 'No people have been added yet'}</h2>
-        <p className="text-gray-600 dark:text-gray-300">{people.length ? `${people.length} ${people.length === 1 ? 'person is' : 'people are'} in Let My People Grow.` : 'Add at least one person or family to continue with attendance by name.'}</p>
+        <p className="text-gray-600 dark:text-gray-300">{people.length ? `${people.length} ${people.length === 1 ? 'person is' : 'people are'} in Let My People Grow.` : 'You can add visitors from the attendance page when they arrive.'}</p>
         {importSummary && <p role="status" className="text-sm text-gray-600 dark:text-gray-300">{importSummary.imported} added · {importSummary.duplicates} {importSummary.duplicates === 1 ? 'existing match' : 'existing matches'} · {importSummary.skipped} skipped</p>}
         {needsAssignment && <div className="space-y-3 rounded-lg border border-gray-200 p-4 dark:border-gray-600">
           <h3 className="font-semibold text-gray-900 dark:text-gray-100">Add people to an attendance list</h3>
@@ -117,7 +117,6 @@ export default function OnboardingPeopleStep({ state, status, gatherings, onStat
           <div className="flex flex-wrap gap-3"><button className={primary} disabled={busy || !assignmentId} onClick={() => void perform(async () => { if (!assignmentId) return; await csvImportAPI.massAssign(assignmentId, unassigned.map(person => person.id)); await added(); })}>Add to gathering</button><button className="text-sm text-gray-600 underline dark:text-gray-300" disabled={busy} onClick={() => setAssignmentSkipped(true)}>Assign later</button></div>
         </div>}
         <div className="flex flex-wrap gap-3"><button className={secondary} disabled={busy} onClick={() => void perform(async () => { await onStateChange({ ...state, provider: undefined, mode: undefined, peopleMethod: undefined }); setLocalChoices(false); setAdding(true); })}>Add more people</button><button className={primary} disabled={busy || !status.canFinish || needsAssignment} onClick={() => void perform(onContinue)}>Continue</button></div>
-        {!status.canFinish && people.length > 0 && <p className="text-sm text-gray-600 dark:text-gray-300">Setup needs a family with at least one active person. A single person can be a family too.</p>}
       </>}
 
       {adding && !state.provider && !localChoices && <>
@@ -150,7 +149,11 @@ export default function OnboardingPeopleStep({ state, status, gatherings, onStat
       </>}
       {adding && !state.provider && localChoices && state.peopleMethod && allowManual && <AddPeopleModal isOpen embedded initialMethod={state.peopleMethod} initialGatheringId={defaultGatheringId} defaultMode={gatherings[0]?.individualMode ? 'individual' : 'family'} showModeToggle people={people} gatheringTypes={gatherings.map(group => ({ ...group, dayOfWeek: group.dayOfWeek || '', startTime: group.startTime || '', frequency: group.frequency || '' }))} onClose={() => void perform(() => onStateChange({ ...state, peopleMethod: undefined }))} onSuccess={added} />}
       {adding && !state.provider && !localChoices && <button className="text-sm underline text-gray-600 dark:text-gray-300" disabled={busy} onClick={() => void perform(onBack)}>Back to gatherings</button>}
-      {adding && status.canFinish && !state.mode && !state.peopleMethod && <button className={secondary} disabled={busy} onClick={() => setAdding(false)}>Done adding people</button>}
+      {adding && people.length > 0 && !state.mode && !state.peopleMethod && <button className={secondary} disabled={busy} onClick={() => setAdding(false)}>Done adding people</button>}
     </>}
+    {adding && !state.mode && !state.peopleMethod && status.canFinish && <div>
+      <button type="button" className="text-sm font-medium text-primary-700 underline dark:text-primary-300" disabled={busy} onClick={() => void perform(onContinue)}>Skip for now</button>
+      <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">You can add visitors from the attendance page when they arrive.</p>
+    </div>}
   </div>;
 }

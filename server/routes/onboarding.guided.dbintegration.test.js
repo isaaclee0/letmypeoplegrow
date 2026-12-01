@@ -137,30 +137,45 @@ test('opening guided setup rejects an existing church with archived records', as
   });
 });
 
-test('guided completion checks active scoped counts and requires a populated family for mixed attendance', async () => {
+test('guided completion requires an active gathering in the church and accepts an empty standard roster', async () => {
   await withOnboarding(async ({ churchId, request }) => {
     await enableV2(churchId);
     assert.equal((await request('complete', 'POST')).status, 409);
-    await addGathering(churchId, 'headcount');
-    await addGathering(churchId, 'standard');
     await addGathering(churchId, 'standard', 0);
     const foreignChurchId = `${churchId}_foreign`;
     await addGathering(foreignChurchId, 'standard');
+    const early = await request('complete', 'POST', { canFinish: true });
+    assert.equal(early.status, 409);
+    assert.equal(early.body.code, 'GUIDED_ONBOARDING_INCOMPLETE');
+    await addGathering(churchId, 'standard');
+    const empty = (await request('status')).body.guided;
+    assert.equal(empty.gatheringCount, 1);
+    assert.equal(empty.populatedFamilyCount, 0);
+    assert.equal(empty.canFinish, true);
+    const done = await request('complete', 'POST');
+    assert.equal(done.status, 200);
+    assert.equal(done.body.guided.required, false);
+  });
+});
+
+test('setup reports only active gatherings and families with active members in the same church', async () => {
+  await withOnboarding(async ({ churchId, request }) => {
+    await enableV2(churchId);
+    await addGathering(churchId, 'headcount');
+    await addGathering(churchId, 'standard');
+    const foreignChurchId = `${churchId}_foreign`;
     const familyId = await addFamily(churchId);
     const foreignFamily = await addFamily(foreignChurchId);
     await addPerson(churchId, familyId, 0);
     await addPerson(foreignChurchId, familyId);
     await addPerson(churchId, foreignFamily);
 
-    const early = await request('complete', 'POST', { canFinish: true });
-    assert.equal(early.status, 409);
-    assert.equal(early.body.code, 'GUIDED_ONBOARDING_INCOMPLETE');
     const status = (await request('status')).body;
     assert.equal(status.completed, 0);
     assert.equal(status.guided.gatheringCount, 2);
     assert.equal(status.guided.standardGatheringCount, 1);
     assert.equal(status.guided.populatedFamilyCount, 0);
-    assert.equal(status.guided.canFinish, false);
+    assert.equal(status.guided.canFinish, true);
 
     await addPerson(churchId, familyId);
     await addPerson(churchId, familyId);

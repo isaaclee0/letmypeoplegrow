@@ -594,6 +594,9 @@ export const authAPI = {
 export const gatheringsAPI = {
   getAll: () => 
     api.get('/gatherings'),
+
+  claimEmptyRosterTip: (gatheringId: number) =>
+    api.post<{ showTip: boolean }>(`/gatherings/${gatheringId}/empty-roster-tip`),
     
   create: (data: {
     name: string;

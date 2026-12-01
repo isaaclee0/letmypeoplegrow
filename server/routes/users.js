@@ -793,7 +793,7 @@ router.get('/:userId/gatherings',
 // User preferences endpoints
 // Get user preferences
 // Keys managed by dedicated endpoints — exclude from generic sync
-const MANAGED_PREFERENCE_KEYS = ['ai_config', 'elvanto_api_key', 'planning_center_tokens'];
+const MANAGED_PREFERENCE_KEYS = ['ai_config', 'elvanto_api_key', 'planning_center_tokens', 'empty_roster_tip_seen'];
 
 router.get('/me/preferences', verifyToken, async (req, res) => {
   try {

@@ -70,6 +70,7 @@ describe('Attendance setup handoff', () => {
   });
 
   it('keeps a newer visitor mark when a details refresh returns older attendance', async () => {
+    const claimTip = vi.spyOn(gatheringsAPI, 'claimEmptyRosterTip');
     live.isConnected = true;
     const date = '2027-03-03';
     vi.spyOn(authAPI, 'getServerTime').mockResolvedValue(response({ serverTime: Date.now() }));
@@ -84,6 +85,7 @@ describe('Attendance setup handoff', () => {
     const getFull = vi.spyOn(attendanceAPI, 'getFull').mockResolvedValue(roster(visitor));
     render(<MemoryRouter initialEntries={['/app/attendance?gathering=22']}><ToastContainer><AttendancePage /></ToastContainer></MemoryRouter>);
     const checkbox = await screen.findByRole('checkbox', { name: /Judy/ });
+    expect(claimTip).not.toHaveBeenCalled();
     expect(checkbox).not.toBeChecked();
     let finishRefresh!: () => void;
     const refreshed = new Promise<ReturnType<typeof roster>>(resolve => {
@@ -109,7 +111,8 @@ describe('Attendance setup handoff', () => {
     ]));
   });
 
-  it('opens the requested assigned gathering on its custom date despite a saved last-viewed gathering', async () => {
+  it.each(['Add a visitor', 'Got it'])('opens the requested empty gathering on its custom date and handles "%s"', async (action) => {
+    const claimTip = vi.spyOn(gatheringsAPI, 'claimEmptyRosterTip').mockResolvedValue(response({ showTip: true }));
     vi.spyOn(authAPI, 'getServerTime').mockResolvedValue(response({ serverTime: Date.now() }));
     vi.spyOn(settingsAPI, 'getBadgeDefaults').mockResolvedValue(response({ settings: {} }));
     vi.spyOn(gatheringsAPI, 'getAll').mockResolvedValue(response({
@@ -129,5 +132,14 @@ describe('Attendance setup handoff', () => {
     await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('22'));
     await waitFor(() => expect(getAttendance).toHaveBeenCalledWith(22, '2027-03-03'));
     expect(screen.getByRole('button', { name: 'Choose meeting date' })).toBeVisible();
+    fireEvent.click(await screen.findByRole('button', { name: action }));
+    if (action === 'Add a visitor') {
+      expect(await screen.findByRole('dialog', { name: 'Add visitors' })).toBeVisible();
+    } else {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Add visitors' })).toBeEnabled();
+    }
+    expect(screen.queryByLabelText('Visitor attendance tip')).not.toBeInTheDocument();
+    expect(claimTip).toHaveBeenCalledWith(22);
   });
 });

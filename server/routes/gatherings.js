@@ -89,6 +89,31 @@ router.get('/', async (req, res) => {
   }
 });
 
+// Reserve the hint once per admin, even if they open two empty gatherings at once.
+router.post('/:id/empty-roster-tip', requireRole(['admin']), async (req, res) => {
+  const { id: userId, church_id: churchId } = req.user;
+  try {
+    const result = await Database.query(
+      `INSERT INTO user_preferences (user_id, church_id, preference_key, preference_value)
+       SELECT ?, gt.church_id, 'empty_roster_tip_seen', 'true'
+       FROM gathering_types gt
+       WHERE gt.id = ? AND gt.church_id = ? AND gt.is_active = 1 AND gt.attendance_type = 'standard'
+         AND NOT EXISTS (
+           SELECT 1 FROM gathering_lists gl
+           JOIN individuals i ON i.id = gl.individual_id AND i.church_id = gt.church_id
+           WHERE gl.gathering_type_id = gt.id AND (gl.church_id = gt.church_id OR gl.church_id IS NULL)
+             AND i.is_active = 1
+         )
+       ON CONFLICT (user_id, preference_key) DO NOTHING`,
+      [userId, req.params.id, churchId],
+    );
+    res.json({ showTip: result.affectedRows === 1 });
+  } catch (error) {
+    console.error('Could not check empty roster tip:', error);
+    res.status(500).json({ error: 'Could not check the attendance tip.' });
+  }
+});
+
 // Create gathering type (Admin/Coordinator)
 router.post('/', 
   requireRole(['admin', 'coordinator']), 

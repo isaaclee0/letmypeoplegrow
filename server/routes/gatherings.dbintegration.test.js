@@ -64,11 +64,11 @@ async function startApp(churchId, userId) {
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   return {
-    request: async (path, { method = 'GET', body } = {}) => {
+    request: async (path, { method = 'GET', body, asUser = userId } = {}) => {
       const response = await fetch(`${baseUrl}/api${path}`, {
         method,
         headers: {
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${jwt.sign({ userId: asUser, churchId }, process.env.JWT_SECRET)}`,
           'Content-Type': 'application/json',
         },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -108,6 +108,36 @@ test('an admin can delete a gathering created by another admin in the same churc
         [gatheringId, churchId],
       );
       assert.deepEqual(remaining, []);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+test('offers the empty-roster tip only once per admin across empty standard gatherings', async () => {
+  await withRouteChurchDb(async (churchId) => {
+    const admin = await seedAdmin(churchId, 'First');
+    const otherAdmin = await seedAdmin(churchId, 'Second');
+    const empty = await seedGathering(churchId, admin);
+    const other = await seedGathering(churchId, admin);
+    const app = await startApp(churchId, admin);
+    const claim = (id, asUser = admin) => app.request(`/gatherings/${id}/empty-roster-tip`, { method: 'POST', asUser });
+    try {
+      await Database.query("UPDATE gathering_types SET attendance_type = 'headcount' WHERE id = ? AND church_id = ?", [other, churchId]);
+      assert.deepEqual((await claim(other)).body, { showTip: false });
+      await Database.query("UPDATE gathering_types SET attendance_type = 'standard' WHERE id = ? AND church_id = ?", [other, churchId]);
+      const visitor = await app.request(`/attendance/${other}/2026-12-01/visitor-details`, {
+        method: 'POST', body: { familyName: 'Alex', notes: '', peopleType: 'local_visitor', people: [{ firstName: 'Alex', lastName: '', isChild: false }] },
+      });
+      assert.equal(visitor.status, 201, visitor.body.error);
+      assert.deepEqual((await claim(other)).body, { showTip: false });
+
+      const simultaneous = await Promise.all([claim(empty), claim(empty)]);
+      assert.deepEqual(simultaneous.map(result => result.body.showTip).sort(), [false, true]);
+      assert.deepEqual((await claim(await seedGathering(churchId, admin))).body, { showTip: false });
+      assert.deepEqual((await claim(empty, otherAdmin)).body, { showTip: true });
+      await Database.query("UPDATE users SET role = 'coordinator' WHERE id = ? AND church_id = ?", [otherAdmin, churchId]);
+      assert.equal((await claim(empty, otherAdmin)).status, 403);
     } finally {
       await app.close();
     }

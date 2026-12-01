@@ -16,6 +16,7 @@ import {
   Visitor,
 } from '../services/api';
 import AddVisitorModal from '../components/attendance/AddVisitorModal';
+import EmptyRosterTip from '../components/attendance/EmptyRosterTip';
 import AttendanceDatePicker from '../components/AttendanceDatePicker';
 import { useToast } from '../components/ToastContainer';
 import ActiveUsersIndicator from '../components/ActiveUsersIndicator';
@@ -94,6 +95,7 @@ const AttendancePage: React.FC = () => {
   const [sessionDatesByGathering, setSessionDatesByGathering] = useState<Record<number, string[]>>({});
   const [isLoadingGatherings, setIsLoadingGatherings] = useState(true);
   const [attendanceList, setAttendanceList] = useState<Individual[]>([]);
+  const [emptyRosterFor, setEmptyRosterFor] = useState<{ gatheringId: number; date: string } | null>(null);
   const [visitors, setVisitors] = useState<Visitor[]>([]);
   const [headcountValue, setHeadcountValue] = useState<number>(0);
   const [headcountFullscreen, setHeadcountFullscreen] = useState(false);
@@ -180,6 +182,7 @@ const AttendancePage: React.FC = () => {
       presentByIdRef.current = {};
       
       setVisitorEditor(null);
+      setEmptyRosterFor(null);
       setVisitorAttendance({});
       loadedRosterRef.current = null;
     }
@@ -1039,6 +1042,9 @@ const AttendancePage: React.FC = () => {
         const response: any = apiResponse.data;
 
         if (isCancelled) return;
+        setEmptyRosterFor(response.attendanceList?.length === 0 && response.visitors?.length === 0 && !response.recentVisitors?.length
+          ? { gatheringId: selectedGathering.id, date: selectedDate }
+          : null);
         if (response.recentVisitors) {
           setRecentVisitors(response.recentVisitors);
           setAllRecentVisitorsPool(response.recentVisitors);
@@ -2382,6 +2388,13 @@ const AttendancePage: React.FC = () => {
         <div className="rounded-md bg-red-50 dark:bg-red-900/30 p-4">
           <div className="text-sm text-red-700 dark:text-red-400">{error}</div>
         </div>
+      )}
+
+      {user?.role === 'admin' && selectedGathering?.attendanceType === 'standard'
+        && emptyRosterFor?.gatheringId === selectedGathering.id && emptyRosterFor.date === selectedDate
+        && !isLoading && !error && !attendanceList.length && !allVisitors.length && (
+        <EmptyRosterTip key={`${user.church_id}:${user.id}:${selectedGathering.id}:${selectedDate}`}
+          gatheringId={selectedGathering.id} onAdd={() => setVisitorEditor('add')} />
       )}
 
       {/* Loading gatherings (prevents layout shift on initial load) */}
