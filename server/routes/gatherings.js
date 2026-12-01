@@ -1,11 +1,12 @@
 const express = require('express');
 const { body, validationResult } = require('express-validator');
 const Database = require('../config/database');
-const { verifyToken, requireRole, auditLog } = require('../middleware/auth');
+const { verifyToken, requireRole, requireGatheringAccess, auditLog } = require('../middleware/auth');
 const { ensureChurchIsolation } = require('../middleware/churchIsolation');
 const { processApiResponse } = require('../utils/caseConverter');
 
 const { gatheringSources } = require('../services/peopleSync/gatheringSources');
+const { deferEmptyRegularRosters } = require('../services/gatheringRoster');
 
 const router = express.Router();
 router.use(verifyToken);
@@ -86,6 +87,19 @@ router.get('/', async (req, res) => {
   } catch (error) {
     console.error('Get gatherings error:', error);
     res.status(500).json({ error: 'Failed to retrieve gatherings.' });
+  }
+});
+
+router.put('/:gatheringId/roster-deferral', requireRole(['admin', 'coordinator']), requireGatheringAccess, async (req, res) => {
+  const churchId = req.user.church_id;
+  try {
+    const result = await Database.transactionForChurch(churchId, ({ query }) =>
+      deferEmptyRegularRosters(query, churchId, [req.params.gatheringId]));
+    if (!result.affectedRows) return res.status(409).json({ error: 'Only an empty standard gathering can defer its regular roster.' });
+    res.json({ regularRosterDeferred: true });
+  } catch (error) {
+    console.error('Defer regular roster error:', error);
+    res.status(500).json({ error: 'Could not save the roster choice.' });
   }
 });
 

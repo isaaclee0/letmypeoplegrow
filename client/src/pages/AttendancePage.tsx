@@ -16,7 +16,7 @@ import {
   Visitor,
 } from '../services/api';
 import AddVisitorModal from '../components/attendance/AddVisitorModal';
-import EmptyRosterTip from '../components/attendance/EmptyRosterTip';
+import EmptyGatheringRoster from '../components/attendance/EmptyGatheringRoster';
 import AttendanceDatePicker from '../components/AttendanceDatePicker';
 import { useToast } from '../components/ToastContainer';
 import ActiveUsersIndicator from '../components/ActiveUsersIndicator';
@@ -33,7 +33,6 @@ import { useOfflineAttendance } from '../hooks/useOfflineAttendance';
 import { 
   CalendarIcon, 
   PlusIcon, 
-  UserGroupIcon,
   CheckIcon,
   MagnifyingGlassIcon,
   StarIcon,
@@ -95,7 +94,15 @@ const AttendancePage: React.FC = () => {
   const [sessionDatesByGathering, setSessionDatesByGathering] = useState<Record<number, string[]>>({});
   const [isLoadingGatherings, setIsLoadingGatherings] = useState(true);
   const [attendanceList, setAttendanceList] = useState<Individual[]>([]);
-  const [emptyRosterFor, setEmptyRosterFor] = useState<{ gatheringId: number; date: string } | null>(null);
+  const [loadedMeeting, setLoadedMeeting] = useState<{
+    churchId?: string;
+    gatheringId: number;
+    date: string;
+    deferred: boolean;
+    hasAssignedRegulars: boolean;
+    recorded: boolean;
+    managedBy: 'elvanto' | 'planning_center' | null;
+  } | null>(null);
   const [visitors, setVisitors] = useState<Visitor[]>([]);
   const [headcountValue, setHeadcountValue] = useState<number>(0);
   const [headcountFullscreen, setHeadcountFullscreen] = useState(false);
@@ -182,7 +189,7 @@ const AttendancePage: React.FC = () => {
       presentByIdRef.current = {};
       
       setVisitorEditor(null);
-      setEmptyRosterFor(null);
+      setLoadedMeeting(null);
       setVisitorAttendance({});
       loadedRosterRef.current = null;
     }
@@ -1042,9 +1049,16 @@ const AttendancePage: React.FC = () => {
         const response: any = apiResponse.data;
 
         if (isCancelled) return;
-        setEmptyRosterFor(response.attendanceList?.length === 0 && response.visitors?.length === 0 && !response.recentVisitors?.length
-          ? { gatheringId: selectedGathering.id, date: selectedDate }
-          : null);
+        setLoadedMeeting(previous => {
+          const sameGathering = previous?.gatheringId === selectedGathering.id && previous.churchId === user?.church_id;
+          return {
+            churchId: user?.church_id, gatheringId: selectedGathering.id, date: selectedDate,
+            deferred: response.regularRosterDeferred === true || (sameGathering && previous.deferred),
+            hasAssignedRegulars: response.hasAssignedRegulars === true,
+            managedBy: response.rosterManagedBy ?? null,
+            recorded: response.hasRecordedAttendance === true || (detailsOnly && sameGathering && previous.recorded),
+          };
+        });
         if (response.recentVisitors) {
           setRecentVisitors(response.recentVisitors);
           setAllRecentVisitorsPool(response.recentVisitors);
@@ -1183,7 +1197,7 @@ const AttendancePage: React.FC = () => {
       isCancelled = true;
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedGathering, selectedDate, attendanceRefreshTrigger, visitorDetailsRefresh, validDates]);
+  }, [selectedGathering, selectedDate, attendanceRefreshTrigger, visitorDetailsRefresh, validDates, user?.church_id]);
 
   // Refresh data when WebSocket reconnects (device woke up, network restored, etc.)
   useEffect(() => {
@@ -1258,6 +1272,11 @@ const AttendancePage: React.FC = () => {
       setError(err.response?.data?.error || 'Failed to add recent visitor');
     }
   };
+
+  const noteRecordedAttendance = useCallback((gatheringId: number, date: string) => {
+    setLoadedMeeting(meeting => meeting?.gatheringId === gatheringId && meeting.date === date && !meeting.recorded
+      ? { ...meeting, recorded: true } : meeting);
+  }, []);
 
   // Simple queue to serialize attendance writes per individual and reduce API thrash
   const pendingWritesRef = useRef<Map<number, Promise<void>>>(new Map());
@@ -1506,7 +1525,8 @@ const AttendancePage: React.FC = () => {
       if (data.gatheringId === selectedGathering.id && data.date === selectedDate) {
         // Received attendance update via WebSocket
         // Handle standard attendance updates
-        if (data.records) {
+        if (data.records?.length) {
+          noteRecordedAttendance(data.gatheringId, data.date);
           setVisitorAttendance(previous => {
             const updated = { ...previous };
             for (const record of data.records) {
@@ -1568,7 +1588,7 @@ const AttendancePage: React.FC = () => {
       unsubscribeAttendance();
       unsubscribeVisitor();
     };
-  }, [selectedGathering, selectedDate, isWebSocketConnected, onAttendanceUpdate, onVisitorUpdate]);
+  }, [selectedGathering, selectedDate, isWebSocketConnected, onAttendanceUpdate, onVisitorUpdate, noteRecordedAttendance]);
 
   // Refresh gatherings and sync time when WebSocket reconnects (user might have been assigned/unassigned while offline)
   useEffect(() => {
@@ -1695,6 +1715,8 @@ const AttendancePage: React.FC = () => {
 
   // Build displayed recent visitors groups: only show visitors who have attended within configured service limits
   const displayedGroupedVisitors = useMemo(() => {
+    // The regular-list filters are hidden on visitor-only meetings.
+    if (!attendanceList.length) return groupVisitors(allVisitors);
     const search = searchTerm.trim().toLowerCase();
     
     if (search) {
@@ -1729,7 +1751,7 @@ const AttendancePage: React.FC = () => {
       selectedBadgeKeySet,
       getAttendanceBadgeKeys,
     );
-  }, [searchTerm, allRecentVisitorsPool, allVisitors, groupVisitors, ageFilter, selectedBadgeKeySet, getAttendanceBadgeKeys]);
+  }, [attendanceList.length, searchTerm, allRecentVisitorsPool, allVisitors, groupVisitors, ageFilter, selectedBadgeKeySet, getAttendanceBadgeKeys]);
 
   // Filter families based on search term and sort members (memoized)
   const filteredGroupedAttendees = useMemo(() => {
@@ -1825,6 +1847,7 @@ const AttendancePage: React.FC = () => {
       await sendAttendanceChange(selectedGathering.id, selectedDate, [
         { individualId: visitorId, present: newPresent }
       ]);
+      noteRecordedAttendance(selectedGathering.id, selectedDate);
       
       // Update visitors array present status
       setVisitors(prev => prev.map(v => v.id === visitorId ? { ...v, present: newPresent } : v));
@@ -1904,6 +1927,7 @@ const AttendancePage: React.FC = () => {
       const familyAttendanceRecords = familyVisitorIds.map(id => ({ individualId: id, present: shouldCheckAll }));
       
       await sendAttendanceChange(selectedGathering.id, selectedDate, familyAttendanceRecords);
+      noteRecordedAttendance(selectedGathering.id, selectedDate);
       
       // Update visitors array present status
       setVisitors(prev => prev.map(v => familyVisitorIds.includes(v.id) ? { ...v, present: shouldCheckAll } : v));
@@ -2390,13 +2414,6 @@ const AttendancePage: React.FC = () => {
         </div>
       )}
 
-      {user?.role === 'admin' && selectedGathering?.attendanceType === 'standard'
-        && emptyRosterFor?.gatheringId === selectedGathering.id && emptyRosterFor.date === selectedDate
-        && !isLoading && !error && !attendanceList.length && !allVisitors.length && (
-        <EmptyRosterTip key={`${user.church_id}:${user.id}:${selectedGathering.id}:${selectedDate}`}
-          gatheringId={selectedGathering.id} onAdd={() => setVisitorEditor('add')} />
-      )}
-
       {/* Loading gatherings (prevents layout shift on initial load) */}
       {user && isLoadingGatherings && gatherings.length === 0 && (
         <div className="bg-white dark:bg-gray-800 shadow rounded-lg">
@@ -2619,6 +2636,21 @@ const AttendancePage: React.FC = () => {
                 </div>
               )}
 
+              {attendanceList.length === 0 && !isLoading ? (
+                loadedMeeting?.gatheringId === selectedGathering.id && loadedMeeting.churchId === user?.church_id
+                && loadedMeeting.date === selectedDate && !loadedMeeting.hasAssignedRegulars && !error &&
+                <section key={`${user?.church_id}:${user?.id}:${selectedGathering.id}:${selectedDate}`} className="empty:hidden">
+                  <EmptyGatheringRoster
+                    gathering={selectedGathering} gatherings={gatherings} role={user?.role}
+                    deferred={loadedMeeting.deferred} managedBy={loadedMeeting.managedBy}
+                    recorded={loadedMeeting.recorded || getVisitorPeopleCount > 0}
+                    offerTip={!allVisitors.length} visitorLocked={isAttendanceLocked}
+                    onAddVisitor={() => setVisitorEditor('add')}
+                    onDeferred={() => setLoadedMeeting(meeting => meeting?.gatheringId === selectedGathering.id && meeting.churchId === user?.church_id
+                      ? { ...meeting, deferred: true } : meeting)}
+                    onRefresh={() => setAttendanceRefreshTrigger(value => value + 1)} />
+                </section>
+              ) : (
               <div className="bg-white dark:bg-gray-800 shadow rounded-lg">
                 <div className="px-4 py-5 sm:p-6">
 
@@ -2645,14 +2677,6 @@ const AttendancePage: React.FC = () => {
               <div className="text-center py-8">
                 <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600 mx-auto"></div>
                 <p className="mt-2 text-gray-500">Loading attendance list...</p>
-              </div>
-            ) : attendanceList.length === 0 ? (
-              <div className="text-center py-8">
-                <UserGroupIcon className="mx-auto h-12 w-12 text-gray-400" />
-                <h3 className="mt-2 text-sm font-medium text-gray-900 dark:text-gray-100">No attendees</h3>
-                <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                  No regular attendees found for this gathering type.
-                </p>
               </div>
             ) : (
               <div className="space-y-4">
@@ -2743,6 +2767,7 @@ const AttendancePage: React.FC = () => {
             )}
           </div>
         </div>
+              )}
             </>
           )}
         </>

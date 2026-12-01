@@ -186,6 +186,40 @@ test('setup reports only active gatherings and families with active members in t
   });
 });
 
+test('only an explicit people skip defers the covered, empty standard rosters', async () => {
+  await withOnboarding(async ({ churchId, request, adminId }) => {
+    await enableV2(churchId);
+    const sunday = await addGathering(churchId, 'standard');
+    const midweek = await addGathering(churchId, 'standard');
+    const populated = await addGathering(churchId, 'standard');
+    const headcount = await addGathering(churchId, 'headcount');
+    const archived = await addGathering(churchId, 'standard', 0);
+    const foreign = await addGathering(`${churchId}_foreign`, 'standard');
+    const unlisted = await addGathering(churchId, 'standard');
+    const deferred = async () => (await Database.query(
+      'SELECT id FROM gathering_types WHERE regular_roster_deferred = 1 ORDER BY id'
+    )).map(row => row.id);
+    const assign = async (id, type) => {
+      const person = await Database.query(
+        "INSERT INTO individuals (church_id, first_name, last_name, people_type) VALUES (?, 'Test', 'Person', ?)", [churchId, type]);
+      await Database.query('INSERT INTO gathering_lists (church_id, gathering_type_id, individual_id, added_by) VALUES (?, ?, ?, ?)',
+        [churchId, id, person.insertId, adminId]);
+    };
+    await assign(populated, 'regular');
+    await assign(midweek, 'local_visitor');
+    const state = { step: 'invite', lastGatheringId: sunday };
+    assert.equal((await request('guided-progress', 'PUT', { state })).status, 200);
+    assert.deepEqual(await deferred(), []);
+    const skip = { state, deferRosterGatheringIds: [sunday, midweek, populated, headcount, archived, foreign] };
+    assert.equal((await request('guided-progress', 'PUT', skip)).status, 200);
+    const later = await addGathering(churchId, 'standard');
+    assert.equal((await request('guided-progress', 'PUT', skip)).status, 200);
+    assert.equal((await request('guided-progress', 'PUT', { state: { ...state, inviteDeferred: true } })).status, 200);
+    assert.equal((await request('complete', 'POST')).status, 200);
+    assert.deepEqual(await deferred(), [sunday, midweek], `Gatherings ${unlisted} and ${later} remain undecided`);
+  });
+});
+
 test('headcount completion and invitation deferral affect only the signed-in church and administrator', async () => {
   await withOnboarding(async ({ churchId, request, addUser, adminId }) => {
     const foreignChurchId = `${churchId}_foreign`;
@@ -269,5 +303,20 @@ test('opening an existing database migrates legacy progress without opting in', 
     assert.equal(response.body.progress.current_step, 3);
     assert.equal((await request('guided-start', 'POST')).status, 200);
     assert.equal((await request('guided-progress', 'PUT', { state: { step: 'people' } })).status, 200);
+  });
+});
+
+test('existing gatherings migrate to undecided even after a tip, invitation skip, and completed setup', async () => {
+  await withOnboarding(async ({ churchId, request, adminId }) => {
+    await enableV2(churchId);
+    const id = await addGathering(churchId, 'standard');
+    await request('guided-progress', 'PUT', { state: { step: 'invite', inviteDeferred: true } });
+    await request('complete', 'POST');
+    const db = Database.getChurchDb(churchId);
+    db.prepare("INSERT INTO user_preferences (church_id, user_id, preference_key, preference_value) VALUES (?, ?, 'empty_roster_tip_seen', 'true')").run(churchId, adminId);
+    db.exec('ALTER TABLE gathering_types DROP COLUMN regular_roster_deferred');
+    Database.closeChurchDb(churchId);
+    assert.deepEqual(await Database.query('SELECT regular_roster_deferred FROM gathering_types WHERE church_id = ? AND id = ?', [churchId, id]),
+      [{ regular_roster_deferred: 0 }]);
   });
 });

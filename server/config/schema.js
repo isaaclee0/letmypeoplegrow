@@ -553,6 +553,7 @@ CREATE TABLE IF NOT EXISTS gathering_types (
   kiosk_message TEXT,
   kiosk_end_time TEXT,
   group_by_family INTEGER DEFAULT 1,
+  regular_roster_deferred INTEGER NOT NULL DEFAULT 0,
   individual_mode INTEGER DEFAULT 0,
   requires_background_check INTEGER DEFAULT 0,
   engagement_role TEXT CHECK (engagement_role IN ('primary','community','other')),

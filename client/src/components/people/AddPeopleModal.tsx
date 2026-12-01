@@ -25,9 +25,9 @@ interface GatheringType {
   id: number;
   name: string;
   description?: string;
-  dayOfWeek: string;
-  startTime: string;
-  frequency: string;
+  dayOfWeek?: string;
+  startTime?: string;
+  frequency?: string;
   attendanceType?: 'standard' | 'headcount';
 }
 

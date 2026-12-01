@@ -1,4 +1,5 @@
 const Database = require('../config/database');
+const { deferEmptyRegularRosters } = require('./gatheringRoster');
 
 const GUIDED_VERSION = 2;
 const stateValidators = {
@@ -95,9 +96,13 @@ function startGuidedOnboarding(churchId, userId) {
   });
 }
 
-function saveGuidedProgress(churchId, userId, state) {
+function saveGuidedProgress(churchId, userId, state, deferRosterGatheringIds) {
   if (!isGuidedState(state)) {
     return { status: 400, code: 'INVALID_GUIDED_ONBOARDING_STATE', error: 'Invalid guided setup state.' };
+  }
+  if (deferRosterGatheringIds !== undefined && (state.step !== 'invite' || !Array.isArray(deferRosterGatheringIds)
+    || !deferRosterGatheringIds.every(id => Number.isSafeInteger(id) && id > 0))) {
+    return { status: 400, error: 'Invalid gatherings for roster deferral.' };
   }
 
   return Database.transactionForChurch(churchId, async ({ query }) => {
@@ -128,6 +133,9 @@ function saveGuidedProgress(churchId, userId, state) {
     );
     if (!result.affectedRows) {
       return { status: 409, code: 'GUIDED_ONBOARDING_UNAVAILABLE', error: 'Guided setup progress could not be saved.' };
+    }
+    if (deferRosterGatheringIds?.length) {
+      await deferEmptyRegularRosters(query, churchId, deferRosterGatheringIds);
     }
     return { guided: { ...guided, state } };
   });

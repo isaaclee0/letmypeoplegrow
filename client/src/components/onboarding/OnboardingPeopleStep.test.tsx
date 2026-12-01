@@ -12,7 +12,7 @@ const unconnectedPcoStatus: PlanningCenterStatus = {
   reconnectRequired: false, connectionErrorCode: null,
 };
 const { api, rollback } = vi.hoisted(() => ({
-  api: { people: vi.fn(), settings: vi.fn(), pco: vi.fn(), sources: vi.fn(), milestone: vi.fn(), next: vi.fn() },
+  api: { people: vi.fn(), settings: vi.fn(), pco: vi.fn(), sources: vi.fn(), milestone: vi.fn(), next: vi.fn(), skip: vi.fn() },
   rollback: vi.fn(),
 }));
 vi.mock('../../services/api', () => ({
@@ -37,12 +37,13 @@ beforeEach(() => {
 });
 function Harness({ initialState = { step: 'people' } }: { initialState?: GuidedOnboardingState }) {
   const [state, setState] = useState(initialState);
-  return <OnboardingPeopleStep state={state} status={{ version: 2, required: true, state, gatheringCount: 1, standardGatheringCount: 1, populatedFamilyCount: 0, canFinish: true }} gatherings={[]} onStateChange={async next => setState(next)} onPeopleAdded={api.milestone} onContinue={api.next} onBack={async () => {}} />;
+  return <OnboardingPeopleStep state={state} status={{ version: 2, required: true, state, gatheringCount: 1, standardGatheringCount: 1, populatedFamilyCount: 0, canFinish: true }} gatherings={[]} onStateChange={async next => setState(next)} onPeopleAdded={api.milestone} onContinue={api.next} onSkip={api.skip} onBack={async () => {}} />;
 }
 it('can skip people without choosing a provider or adding anyone', async () => {
   render(<Harness />);
   await userEvent.click(await screen.findByRole('button', { name: 'Skip for now' }));
-  expect(api.next).toHaveBeenCalledOnce();
+  expect(api.skip).toHaveBeenCalledOnce();
+  expect(api.next).not.toHaveBeenCalled();
   expect(api.milestone).not.toHaveBeenCalled();
 });
 it('explains sync and one-time import after choosing a provider', async () => {

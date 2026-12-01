@@ -597,6 +597,9 @@ export const gatheringsAPI = {
 
   claimEmptyRosterTip: (gatheringId: number) =>
     api.post<{ showTip: boolean }>(`/gatherings/${gatheringId}/empty-roster-tip`),
+
+  deferRegularRoster: (gatheringId: number) =>
+    api.put(`/gatherings/${gatheringId}/roster-deferral`),
     
   create: (data: {
     name: string;
@@ -1035,8 +1038,8 @@ export const onboardingAPI = {
 
   startGuided: () => api.post<{ guided: GuidedOnboardingStatus }>('/onboarding/guided-start'),
 
-  saveGuidedProgress: (state: GuidedOnboardingState) =>
-    api.put<{ guided: GuidedOnboardingStatus }>('/onboarding/guided-progress', { state }),
+  saveGuidedProgress: (state: GuidedOnboardingState, deferRosterGatheringIds?: number[]) =>
+    api.put<{ guided: GuidedOnboardingStatus }>('/onboarding/guided-progress', { state, deferRosterGatheringIds }),
     
   getCountries: () =>
     api.get('/onboarding/countries'),

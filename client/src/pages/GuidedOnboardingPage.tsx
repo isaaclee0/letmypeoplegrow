@@ -62,8 +62,8 @@ export default function GuidedOnboardingPage() {
 
   useEffect(() => { void load(); return () => { generation.current += 1; }; }, [load]);
 
-  const saveState = async (next: GuidedOnboardingState) => {
-    const response = await onboardingAPI.saveGuidedProgress(next);
+  const saveState = async (next: GuidedOnboardingState, deferRosterGatheringIds?: number[]) => {
+    const response = await onboardingAPI.saveGuidedProgress(next, deferRosterGatheringIds);
     setStatus(response.data.guided); setState(next);
   };
   const perform = async (operation: () => Promise<void>) => {
@@ -73,6 +73,8 @@ export default function GuidedOnboardingPage() {
     finally { busyRef.current = false; setBusy(false); }
   };
   const transition = (step: GuidedOnboardingState['step']) => perform(() => saveState({ ...state, step }));
+  const skipPeople = () => perform(() => saveState({ ...state, step: 'invite' },
+    gatherings.filter(group => group.attendanceType === 'standard').map(group => group.id)));
 
   const created = async (gathering: { id: number; name: string; attendanceType: 'standard' | 'headcount'; individualMode?: boolean }) => {
     // Once the create endpoint succeeds, never leave a submit button that creates it again.
@@ -146,10 +148,10 @@ export default function GuidedOnboardingPage() {
         <div className="flex flex-wrap items-center gap-3">
           <button disabled={busy} className={secondary} onClick={() => void transition('gathering')}>Create another gathering</button>
           <button disabled={busy} className={primary} onClick={() => void transition(hasStandard ? 'people' : 'invite')}>{hasStandard ? 'Add people' : 'Continue'}</button>
-          {hasStandard && <button disabled={busy} className="text-sm font-medium text-primary-700 underline dark:text-primary-300" onClick={() => void transition('invite')}>Add people later</button>}
+          {hasStandard && <button disabled={busy} className="text-sm font-medium text-primary-700 underline dark:text-primary-300" onClick={() => void skipPeople()}>Add people later</button>}
         </div>
       </div>}
-      {state.step === 'people' && <OnboardingPeopleStep state={state} status={status} gatherings={gatherings.filter(group => group.attendanceType === 'standard')} onStateChange={saveState} onPeopleAdded={refreshPeople} onContinue={() => transition('invite')} onBack={() => transition('gathering-created')} />}
+      {state.step === 'people' && <OnboardingPeopleStep state={state} status={status} gatherings={gatherings.filter(group => group.attendanceType === 'standard')} onStateChange={saveState} onPeopleAdded={refreshPeople} onSkip={skipPeople} onContinue={() => transition('invite')} onBack={() => transition('gathering-created')} />}
       {state.step === 'invite' && <div className="space-y-5">
         <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100">Would you like someone else to help take attendance?</h2>
         <p className="text-gray-600 dark:text-gray-300">Invite your team and choose which gatherings they can help with. You can always invite more users later.</p>

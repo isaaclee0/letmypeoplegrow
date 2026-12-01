@@ -14,6 +14,7 @@ interface Props {
   onStateChange: (state: GuidedOnboardingState) => Promise<void>;
   onPeopleAdded: () => Promise<void>;
   onContinue: () => Promise<void>;
+  onSkip: () => Promise<void>;
   onBack: () => Promise<void>;
 }
 const primary = 'rounded-md bg-primary-600 px-4 py-3 font-medium text-white hover:bg-primary-700 disabled:opacity-50';
@@ -24,7 +25,7 @@ function errorMessage(error: unknown) {
     || (error instanceof Error ? error.message : 'Could not load your people. Please try again.');
 }
 
-export default function OnboardingPeopleStep({ state, status, gatherings, onStateChange, onPeopleAdded, onContinue, onBack }: Props) {
+export default function OnboardingPeopleStep({ state, status, gatherings, onStateChange, onPeopleAdded, onContinue, onSkip, onBack }: Props) {
   const [people, setPeople] = useState<Person[]>([]);
   const [ready, setReady] = useState(false);
   const [allowManual, setAllowManual] = useState(false);
@@ -152,7 +153,7 @@ export default function OnboardingPeopleStep({ state, status, gatherings, onStat
       {adding && people.length > 0 && !state.mode && !state.peopleMethod && <button className={secondary} disabled={busy} onClick={() => setAdding(false)}>Done adding people</button>}
     </>}
     {adding && !state.mode && !state.peopleMethod && status.canFinish && <div>
-      <button type="button" className="text-sm font-medium text-primary-700 underline dark:text-primary-300" disabled={busy} onClick={() => void perform(onContinue)}>Skip for now</button>
+      <button type="button" className="text-sm font-medium text-primary-700 underline dark:text-primary-300" disabled={busy} onClick={() => void perform(onSkip)}>Skip for now</button>
       <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">You can add visitors from the attendance page when they arrive.</p>
     </div>}
   </div>;

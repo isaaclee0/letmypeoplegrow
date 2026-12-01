@@ -58,6 +58,9 @@ async function startApp(churchId, userId) {
   app.use(express.json());
   app.use('/api/gatherings', gatheringsRouter);
   app.use('/api/attendance', attendanceRouter);
+  app.use('/api/onboarding', require('./onboarding'));
+  app.use('/api/individuals', require('./individuals'));
+  app.use('/api/csv-import', require('./csv-import'));
 
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -138,6 +141,104 @@ test('offers the empty-roster tip only once per admin across empty standard gath
       assert.deepEqual((await claim(empty, otherAdmin)).body, { showTip: true });
       await Database.query("UPDATE users SET role = 'coordinator' WHERE id = ? AND church_id = ?", [otherAdmin, churchId]);
       assert.equal((await claim(empty, otherAdmin)).status, 403);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+test('Sunday visitor attendance belongs to the meeting and roster deferral belongs to the gathering', async () => {
+  await withRouteChurchDb(async churchId => {
+    const admin = await seedAdmin(churchId, 'Setup');
+    const otherAdmin = await seedAdmin(churchId, 'Attendance');
+    const app = await startApp(churchId, admin);
+    try {
+      const created = await app.request('/gatherings', { method: 'POST', body: {
+        name: 'Sunday Gathering', attendanceType: 'standard', frequency: 'weekly', dayOfWeek: 'Sunday', startTime: '10:00',
+      } });
+      assert.equal(created.status, 201);
+      const sunday = created.body.id;
+      const meeting = `/attendance/${sunday}/2026-11-29`;
+      const load = async (path, asUser = admin) => {
+        const response = await app.request(path + '/full', { asUser });
+        assert.equal(response.status, 200, response.body.error);
+        return response.body;
+      };
+      await app.request(`/gatherings/${sunday}/empty-roster-tip`, { method: 'POST' });
+      assert.equal((await load(meeting)).regularRosterDeferred, false);
+      await Database.query('UPDATE church_settings SET onboarding_version = 2 WHERE church_id = ?', [churchId]);
+      const skipped = await app.request('/onboarding/guided-progress', { method: 'PUT', body: {
+        state: { step: 'invite', lastGatheringId: sunday }, deferRosterGatheringIds: [sunday],
+      } });
+      assert.equal(skipped.status, 200);
+      assert.equal((await load(meeting)).hasRecordedAttendance, false);
+      const added = await app.request(meeting + '/visitor-details', { method: 'POST', body: {
+        familyName: 'Testwood, Alex and Jamie', notes: '', peopleType: 'local_visitor',
+        people: ['Alex', 'Jamie'].map(firstName => ({ firstName, lastName: 'Testwood', isChild: false })),
+      } });
+      assert.equal(added.status, 201, added.body.error);
+      for (const asUser of [admin, otherAdmin]) {
+        const result = await load(meeting, asUser);
+        assert.equal(result.regularRosterDeferred, true);
+        assert.equal(result.hasRecordedAttendance, true);
+        assert.deepEqual(result.attendanceList, []);
+        assert.equal(result.hasAssignedRegulars, false);
+        assert.deepEqual(result.visitors.map(v => [v.name, v.present]), [['Alex Testwood', true], ['Jamie Testwood', true]]);
+        assert.ok(result.visitors[0].familyId);
+        assert.equal(result.visitors[0].familyId, result.visitors[1].familyId);
+      }
+      const next = await load(`/attendance/${sunday}/2026-12-06`);
+      assert.equal(next.regularRosterDeferred, true);
+      assert.equal(next.hasRecordedAttendance, false);
+      assert.equal(next.visitors.filter(v => v.present).length, 0);
+      assert.equal(next.recentVisitors.length, 2);
+
+      // A later promotion changes today's roster, while the historical check-in stays a visitor.
+      await Database.query("UPDATE individuals SET people_type = 'regular' WHERE id = ? AND church_id = ?", [next.recentVisitors[0].id, churchId]);
+      const history = await load(meeting);
+      assert.equal(history.hasAssignedRegulars, true);
+      assert.deepEqual(history.attendanceList, []);
+      assert.equal(history.visitors.filter(person => person.present).length, 2);
+
+      const second = await seedGathering(churchId, admin);
+      const secondMeeting = `/attendance/${second}/2026-12-06`;
+      assert.equal((await load(secondMeeting)).regularRosterDeferred, false);
+      const skip = (id, asUser) => app.request(`/gatherings/${id}/roster-deferral`, { method: 'PUT', asUser });
+      const person = await app.request('/individuals', { method: 'POST', body: { firstName: 'Morgan', lastName: 'West' } });
+      assert.equal(person.status, 201);
+      const assign = await app.request(`/csv-import/mass-assign/${second}`, { method: 'POST', body: { individualIds: [person.body.id] } });
+      assert.equal(assign.body.assigned, 1);
+      const regular = await load(secondMeeting);
+      assert.deepEqual(regular.attendanceList.map(p => [p.firstName, p.present]), [['Morgan', false]]);
+      assert.equal(regular.hasRecordedAttendance, false);
+      assert.equal(regular.hasAssignedRegulars, true);
+      assert.equal((await skip(second, admin)).status, 409);
+      assert.equal((await load(secondMeeting)).regularRosterDeferred, false);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+test('Attendance skip is limited to a roster manager and the selected accessible standard gathering', async () => {
+  await withRouteChurchDb(async churchId => {
+    const admin = await seedAdmin(churchId, 'Manager');
+    const otherAdmin = await seedAdmin(churchId, 'Assistant');
+    const second = await seedGathering(churchId, admin);
+    const other = await seedGathering(churchId, admin);
+    const app = await startApp(churchId, admin);
+    const skip = (id, asUser) => app.request(`/gatherings/${id}/roster-deferral`, { method: 'PUT', asUser });
+    try {
+      await Database.query("UPDATE users SET role = 'coordinator' WHERE id = ? AND church_id = ?", [otherAdmin, churchId]);
+      assert.equal((await skip(second, otherAdmin)).status, 403);
+      await Database.query('INSERT INTO user_gathering_assignments (church_id, user_id, gathering_type_id) VALUES (?, ?, ?)', [churchId, otherAdmin, second]);
+      assert.equal((await skip(second, otherAdmin)).status, 200);
+      assert.equal((await skip(second, otherAdmin)).status, 200);
+      assert.equal((await app.request(`/attendance/${other}/2026-12-06/full`)).body.regularRosterDeferred, false);
+      await Database.query("UPDATE gathering_types SET attendance_type = 'headcount' WHERE id = ? AND church_id = ?", [other, churchId]);
+      assert.equal((await skip(other, admin)).status, 409);
+      await Database.query("UPDATE users SET role = 'attendance_taker' WHERE id = ? AND church_id = ?", [otherAdmin, churchId]);
+      assert.equal((await skip(second, otherAdmin)).status, 403);
     } finally {
       await app.close();
     }

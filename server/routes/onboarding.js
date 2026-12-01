@@ -211,7 +211,7 @@ router.post('/guided-start', verifyToken, requireRole(['admin']), async (req, re
 
 router.put('/guided-progress', verifyToken, requireRole(['admin']), async (req, res) => {
   try {
-    const { status = 200, ...result } = await saveGuidedProgress(req.user.church_id, req.user.id, req.body?.state);
+    const { status = 200, ...result } = await saveGuidedProgress(req.user.church_id, req.user.id, req.body?.state, req.body?.deferRosterGatheringIds);
     res.status(status).json(result);
   } catch (error) {
     console.error('Save guided onboarding progress error:', error);

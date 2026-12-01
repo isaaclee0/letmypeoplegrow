@@ -13,7 +13,9 @@ const { api, auth, guided, gathering } = vi.hoisted(() => ({
 vi.mock('../services/api', () => ({ onboardingAPI: api, gatheringsAPI: { getAll: api.getAll } }));
 vi.mock('../contexts/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('../components/onboarding/GatheringWizard', () => ({ default: () => <p>New gathering form</p> }));
-vi.mock('../components/onboarding/OnboardingPeopleStep', () => ({ default: () => <p>People options</p> }));
+vi.mock('../components/onboarding/OnboardingPeopleStep', () => ({ default: ({ onSkip, onContinue }) => <>
+  <p>People options</p><button onClick={onSkip}>Skip for now</button><button onClick={onContinue}>Continue</button>
+</> }));
 
 beforeEach(() => {
   vi.clearAllMocks(); localStorage.clear();
@@ -36,7 +38,7 @@ it('finishes headcount setup without requiring a person or family', async () => 
   fireEvent.click(await screen.findByRole('button', { name: 'Not now' }));
   expect(await screen.findByText('Attendance ready')).toBeInTheDocument();
   expect(api.complete).toHaveBeenCalledTimes(1);
-  expect(api.saveGuidedProgress).toHaveBeenLastCalledWith(expect.objectContaining({ inviteDeferred: true }));
+  expect(api.saveGuidedProgress).toHaveBeenLastCalledWith(expect.objectContaining({ inviteDeferred: true }), undefined);
 });
 
 it('offers people when any gathering tracks names, even if the last one is headcount', async () => {
@@ -62,7 +64,7 @@ it('can go straight from a new standard gathering to invitations without opening
   show();
   fireEvent.click(await screen.findByRole('button', { name: 'Add people later' }));
   expect(await screen.findByRole('button', { name: 'Invite users' })).toBeEnabled();
-  expect(api.saveGuidedProgress).toHaveBeenCalledWith({ step: 'invite', lastGatheringId: 7 });
+  expect(api.saveGuidedProgress).toHaveBeenCalledWith({ step: 'invite', lastGatheringId: 7 }, [7]);
 });
 
 it('keeps a completion failure retryable without leaving setup', async () => {
@@ -75,6 +77,20 @@ it('keeps a completion failure retryable without leaving setup', async () => {
   expect(await screen.findByText('Attendance ready')).toBeInTheDocument();
 });
 
+it.each([['Skip for now', [7, 8]], ['Continue', undefined]] as const)(
+  'records the People step choice for "%s"', async (action, expectedIds) => {
+    guided.state.step = 'people';
+    guided.standardGatheringCount = 2;
+    api.getAll.mockResolvedValue({ data: { gatherings: [
+      { ...gathering, attendanceType: 'standard' }, { ...gathering, id: 8, attendanceType: 'standard' },
+      { ...gathering, id: 9 }, { ...gathering, id: 10, attendanceType: 'standard', isActive: false },
+    ] } });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: action }));
+    await screen.findByRole('button', { name: 'Invite users' });
+    expect(api.saveGuidedProgress).toHaveBeenCalledWith({ step: 'invite', lastGatheringId: 7 }, expectedIds);
+  });
+
 it('recovers a second gathering saved before its progress update', async () => {
   guided.state = { step: 'gathering', lastGatheringId: 7 };
   guided.gatheringCount = 2;
@@ -86,7 +102,7 @@ it('recovers a second gathering saved before its progress update', async () => {
   expect(screen.queryByText('New gathering form')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
   await screen.findByRole('button', { name: 'Not now' });
-  expect(api.saveGuidedProgress).toHaveBeenCalledWith(expect.objectContaining({ lastGatheringId: 9 }));
+  expect(api.saveGuidedProgress).toHaveBeenCalledWith(expect.objectContaining({ lastGatheringId: 9 }), undefined);
 });
 
 it('keeps an intentional create-another step when no new gathering has saved', async () => {

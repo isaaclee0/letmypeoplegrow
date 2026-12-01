@@ -610,6 +610,9 @@ class Database {
 
       // Migrate gathering_types table
       const gatheringCols = db.prepare('PRAGMA table_info(gathering_types)').all();
+      if (!gatheringCols.some(c => c.name === 'regular_roster_deferred')) {
+        db.exec('ALTER TABLE gathering_types ADD COLUMN regular_roster_deferred INTEGER NOT NULL DEFAULT 0');
+      }
       if (!gatheringCols.some(c => c.name === 'individual_mode')) {
         db.exec('ALTER TABLE gathering_types ADD COLUMN individual_mode INTEGER DEFAULT 0');
       }

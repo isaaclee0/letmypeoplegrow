@@ -19,6 +19,7 @@ const {
 } = require('../services/attendanceSessionState');
 
 const { readVisitorDetails, saveVisitorDetails } = require('../services/attendanceVisitorDetails');
+const { hasAssignedRegulars } = require('../services/gatheringRoster');
 
 const router = express.Router();
 
@@ -1142,23 +1143,14 @@ router.get('/:gatheringTypeId/:date/full', disableCache, requireGatheringAccess,
 
     // Compute background-check visibility BEFORE the parallel-fetch block below so
     // getRecentVisitors can be told whether to include the field (see Fix 3).
-    let thresholdDays = 7; // default weekly
-    let gatheringRequiresBackgroundCheck = false;
-    try {
-      const gt = await Database.query('SELECT frequency, requires_background_check FROM gathering_types WHERE id = ? AND church_id = ?', [gatheringTypeId, req.user.church_id]);
-      if (gt && gt.length > 0) {
-        gatheringRequiresBackgroundCheck = !!gt[0].requires_background_check;
-        const freq = (gt[0].frequency || '').toLowerCase();
-        if (freq === 'biweekly') thresholdDays = 14;
-        else if (freq === 'monthly') thresholdDays = 31;
-      }
-    } catch (err) {
-      // Swallowed on purpose (falls back to the weekly default above), but
-      // logged — a silent catch here previously hid a `const` reassignment
-      // TypeError for months (see fix 6a27bb1).
-      console.error('Error looking up gathering frequency/background-check flag:', err);
-    }
-    const showBackgroundCheckStatus = gatheringRequiresBackgroundCheck
+    const [gathering] = await Database.query(
+      `SELECT gt.frequency, gt.requires_background_check, gt.regular_roster_deferred,
+              ps.authority_provider, ps.people_editing_locked, ${hasAssignedRegulars} AS has_regulars
+       FROM gathering_types gt LEFT JOIN people_sync_settings ps ON ps.church_id = gt.church_id
+       WHERE gt.id = ? AND gt.church_id = ?`, [gatheringTypeId, req.user.church_id]);
+    if (!gathering) return res.status(404).json({ error: 'Gathering not found.' });
+    const thresholdDays = { biweekly: 14, monthly: 31 }[gathering.frequency?.toLowerCase()] || 7;
+    const showBackgroundCheckStatus = !!gathering.requires_background_check
       && await isBackgroundCheckTrackingEnabled(req.user.church_id);
 
     try {
@@ -1227,15 +1219,14 @@ router.get('/:gatheringTypeId/:date/full', disableCache, requireGatheringAccess,
 
     // Get attendance session
     const hasSessionsChurchId = await columnExists('attendance_sessions', 'church_id');
-    const sessions = hasSessionsChurchId
-      ? await Database.query(
-          'SELECT id, gathering_type_id, session_date, session_status, roster_provenance_version, cancelled_at, cancelled_by, roster_snapshotted, excluded_from_stats FROM attendance_sessions WHERE gathering_type_id = ? AND session_date = ? AND church_id = ?',
-          [gatheringTypeId, date, req.user.church_id]
-        )
-      : await Database.query(
-          'SELECT id, gathering_type_id, session_date, session_status, roster_provenance_version, cancelled_at, cancelled_by, roster_snapshotted, excluded_from_stats FROM attendance_sessions WHERE gathering_type_id = ? AND session_date = ?',
-          [gatheringTypeId, date]
-        );
+    const sessions = await Database.query(
+      `SELECT s.id, s.gathering_type_id, s.session_date, s.session_status, s.roster_provenance_version,
+              s.cancelled_at, s.cancelled_by, s.roster_snapshotted, s.excluded_from_stats,
+              EXISTS (SELECT 1 FROM attendance_records ar WHERE ar.session_id = s.id AND ar.church_id = ?) AS has_records
+       FROM attendance_sessions s WHERE s.gathering_type_id = ? AND s.session_date = ?
+       ${hasSessionsChurchId ? 'AND s.church_id = ?' : ''}`,
+      [req.user.church_id, gatheringTypeId, date, ...(hasSessionsChurchId ? [req.user.church_id] : [])],
+    );
 
     let sessionId = null;
     let rosterSnapshotted = false;
@@ -1477,6 +1468,11 @@ router.get('/:gatheringTypeId/:date/full', disableCache, requireGatheringAccess,
     const responseData = processApiResponse({
       sessionId: sessionId,
       sessionState: mapSessionStateRow(sessions[0]),
+      regularRosterDeferred: !!gathering.regular_roster_deferred,
+      hasAssignedRegulars: !!gathering.has_regulars,
+      hasRecordedAttendance: sessions[0]?.session_status === 'held' || !!sessions[0]?.has_records,
+      rosterManagedBy: gathering.people_editing_locked && gathering.authority_provider !== 'none'
+        ? gathering.authority_provider : null,
       excludedFromStats: sessions.length > 0 ? (sessions[0].excluded_from_stats === 1) : false,
       showBackgroundCheckStatus,
       attendanceList: attendanceList.map(({ pco_background_check_cleared, pco_has_medical_notes, ...attendee }) => ({
