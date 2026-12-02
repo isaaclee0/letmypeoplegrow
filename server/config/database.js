@@ -46,6 +46,19 @@ const PEOPLE_IMPORT_RUN_TRIGGER_MIGRATION = Object.freeze({
   description: 'Allow one-time provider people imports in the people-sync run audit log',
 });
 
+const SETUP_REVIEW_RUN_TRIGGER_MIGRATION = Object.freeze({
+  version: 'v2.4.5_setup_review_run_trigger',
+  name: 'setup_review_run_trigger',
+  description: 'Allow the Planning Center setup review in the people-sync run audit log',
+});
+
+// Each run trigger added after the table first shipped, with the migration
+// that records it. The CHECK constraint can only change by a table rebuild.
+const RUN_TRIGGER_MIGRATIONS = Object.freeze([
+  { trigger: 'people_import', migration: PEOPLE_IMPORT_RUN_TRIGGER_MIGRATION },
+  { trigger: 'setup_review', migration: SETUP_REVIEW_RUN_TRIGGER_MIGRATION },
+]);
+
 const CHURCH_TIMEZONE_MIGRATION = Object.freeze({
   version: 'v2.2.5_church_timezone_from_location',
   name: 'church_timezone_from_location',
@@ -243,7 +256,7 @@ function migrateIndividualsBackgroundCheckTimestamp(db) {
   })();
 }
 
-function markPeopleImportRunTriggerMigrationApplied(db) {
+function markRunTriggerMigrationApplied(db, migration) {
   db.prepare(`INSERT INTO migrations
     (version, name, description, execution_time_ms, status, executed_at)
     VALUES (?, ?, ?, 0, 'success', datetime('now'))
@@ -253,26 +266,20 @@ function markPeopleImportRunTriggerMigrationApplied(db) {
       execution_time_ms = excluded.execution_time_ms,
       status = excluded.status,
       executed_at = excluded.executed_at,
-      error_message = NULL`).run(
-    PEOPLE_IMPORT_RUN_TRIGGER_MIGRATION.version,
-    PEOPLE_IMPORT_RUN_TRIGGER_MIGRATION.name,
-    PEOPLE_IMPORT_RUN_TRIGGER_MIGRATION.description
-  );
+      error_message = NULL`).run(migration.version, migration.name, migration.description);
 }
 
-function migratePeopleImportRunTrigger(db) {
+function migratePeopleSyncRunTriggers(db) {
   ensureMigrationTrackingSchema(db);
   const table = db.prepare(
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'people_sync_runs' LIMIT 1"
   ).get();
   if (!table) return;
 
-  if (table.sql.includes("'people_import'")) {
-    const alreadyApplied = db.prepare(
-      "SELECT 1 FROM migrations WHERE version = ? AND status = 'success' LIMIT 1"
-    ).get(PEOPLE_IMPORT_RUN_TRIGGER_MIGRATION.version);
-    if (alreadyApplied) return;
-    db.transaction(() => markPeopleImportRunTriggerMigrationApplied(db))();
+  if (RUN_TRIGGER_MIGRATIONS.every(({ trigger }) => table.sql.includes(`'${trigger}'`))) {
+    const isApplied = db.prepare("SELECT 1 FROM migrations WHERE version = ? AND status = 'success' LIMIT 1");
+    const unmarked = RUN_TRIGGER_MIGRATIONS.filter(({ migration }) => !isApplied.get(migration.version));
+    if (unmarked.length) db.transaction(() => unmarked.forEach(({ migration }) => markRunTriggerMigrationApplied(db, migration)))();
     return;
   }
 
@@ -295,7 +302,7 @@ function migratePeopleImportRunTrigger(db) {
       db.exec('CREATE INDEX idx_people_sync_runs_church ON people_sync_runs(church_id)');
       db.exec(`CREATE INDEX idx_people_sync_runs_lookup
         ON people_sync_runs(church_id, provider, batch_id, started_at)`);
-      markPeopleImportRunTriggerMigrationApplied(db);
+      for (const { migration } of RUN_TRIGGER_MIGRATIONS) markRunTriggerMigrationApplied(db, migration);
     })();
   } finally {
     if (foreignKeysEnabled) db.pragma('foreign_keys = ON');
@@ -915,7 +922,7 @@ class Database {
     ensureEngagementSchema(db, churchId);
 
     migrateChurchTimezoneFromLocation(db, churchId);
-    migratePeopleImportRunTrigger(db);
+    migratePeopleSyncRunTriggers(db);
 
     // Existing SQLite triggers are not replaced by CREATE TRIGGER IF NOT
     // EXISTS. Recreate this one transactionally once per church so deployed
@@ -931,7 +938,7 @@ class Database {
     const db = Database.getChurchDb(churchId);
     ensureProviderNeutralSyncSchema(db);
     ensureEngagementSchema(db, churchId);
-    migratePeopleImportRunTrigger(db);
+    migratePeopleSyncRunTriggers(db);
     ensureCompatibleUpdatedAtTriggers(db);
     backfillProviderNeutralSync(db, churchId);
   }

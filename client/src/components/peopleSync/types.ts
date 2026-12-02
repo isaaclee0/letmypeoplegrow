@@ -422,11 +422,14 @@ export interface KeptReconciliation {
   action: FamilyConflictAction | RemoveFromGatheringAction;
 }
 
+// Produced only by Planning Center turn-on (authority_switch) and setup_review
+// plans: an active regular with no Planning Center link. See
+// server/services/peopleSync/notFoundRegulars.js.
 export interface UnmatchedLocalRegularAction {
   id: string;
   individualId: number;
-  reason: string;
-  reviewRequired: true;
+  group: 'in_pco_off_list' | 'not_in_pco';
+  externalPersonId: string | null;
 }
 
 // Different producers attach different optional fields; see plan.js's
@@ -797,7 +800,7 @@ export interface PeopleSyncSelections {
 // ─── Recent runs (server/services/peopleSync/runRepository.js's toRun()) ──
 
 export type PeopleSyncTrigger =
-  | 'onboarding' | 'manual' | 'run_now' | 'scheduled' | 'authority_switch' | 'full_reconciliation';
+  | 'onboarding' | 'manual' | 'run_now' | 'scheduled' | 'authority_switch' | 'full_reconciliation' | 'setup_review';
 
 export type PeopleSyncRunStatus = 'running' | 'review_required' | 'applied' | 'failed' | 'cancelled';
 

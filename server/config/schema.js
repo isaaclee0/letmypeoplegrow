@@ -58,7 +58,7 @@ function peopleSyncRunsTableSql(tableName, ifNotExists = true) {
   church_id TEXT NOT NULL,
   provider TEXT NOT NULL CHECK(provider IN ('planning_center', 'elvanto')),
   batch_id INTEGER,
-  trigger TEXT NOT NULL CHECK(trigger IN ('onboarding', 'manual', 'run_now', 'scheduled', 'authority_switch', 'full_reconciliation', 'people_import')),
+  trigger TEXT NOT NULL CHECK(trigger IN ('onboarding', 'manual', 'run_now', 'scheduled', 'authority_switch', 'full_reconciliation', 'people_import', 'setup_review')),
   fetch_mode TEXT NOT NULL CHECK(fetch_mode IN ('full', 'incremental')),
   status TEXT NOT NULL CHECK(status IN ('running', 'review_required', 'applied', 'failed', 'cancelled')),
   counts TEXT NOT NULL DEFAULT '{}',

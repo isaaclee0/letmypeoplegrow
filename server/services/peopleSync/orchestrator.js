@@ -47,6 +47,7 @@ const { DECISION_CONTRACT_VERSION, buildReviewContext, buildReviewDirectory } = 
 const { validateAndProjectLinkCorrections } = require('./linkCorrections');
 const { projectHouseholdChoices, decorateHouseholdChoicePlan, canonicalHouseholdChoices } = require('./householdChoices');
 const { addOutsideSourceArchiveProposals } = require('./outsideSourceReview');
+const { classifyUnlinkedRegulars, pendingSuggestionIndividualIds } = require('./notFoundRegulars');
 const { applyPeopleSyncPlan, validateSelections, isReviewTokenApplied } = require('./apply');
 const {
   digestPlan, digestReviewToken, createReviewToken, verifyReviewToken, verifyReviewTokenLineage,
@@ -71,7 +72,10 @@ const directoryStore = require('../planningCenter/directoryStore');
 const sourceMembers = require('./sourceMembers');
 
 const PROVIDERS = new Set(['planning_center', 'elvanto']);
-const BUILD_REVIEW_TRIGGERS = new Set(['onboarding', 'manual', 'full_reconciliation']);
+const BUILD_REVIEW_TRIGGERS = new Set(['onboarding', 'manual', 'full_reconciliation', 'setup_review']);
+// Interactive reviews that must show every unlinked active regular in the
+// required "Not found in Planning Center" step (turn-on and standalone setup).
+const NOT_FOUND_REVIEW_TRIGGERS = new Set(['authority_switch', 'setup_review']);
 const UNATTENDED_TRIGGERS = new Set(['scheduled']);
 const HELD_REVIEW_BUCKETS = ['archive', 'ambiguousPeople', 'familyConflicts', 'renameFamily', 'unmatchedLocalRegulars'];
 const REVIEW_TOKEN_TTL_SECONDS = 30 * 60;
@@ -1023,7 +1027,7 @@ async function acquirePipelineState(input) {
     }
   }
   let directorySnapshot = null;
-  if (input.trigger !== 'scheduled' && input.trigger !== 'authority_switch' && canReviewOutsideSources(input)) {
+  if (input.trigger !== 'scheduled' && canReviewOutsideSources(input)) {
     directorySnapshot = await input.adapter.fetchReconciliationSnapshot({ churchId: input.churchId, signal: input.signal });
     if (!isCompleteSourceSnapshot(directorySnapshot, input.provider)) throw sourceIncomplete(input.provider);
     if (input.provider === 'planning_center') {
@@ -1174,6 +1178,29 @@ function appendDeferredCorrectionRows(plan, unlinkedExternalIds) {
   plan.skipped = [...skippedById.values()].sort((left, right) => String(left.id).localeCompare(String(right.id), 'en'));
 }
 
+function classifiesNotFoundRegulars({ provider, authoritative, trigger }) {
+  return provider === 'planning_center' && authoritative === true && NOT_FOUND_REVIEW_TRIGGERS.has(trigger);
+}
+
+// The not-found step replaces outside-list archive proposals for unlinked
+// people, so one person never appears twice. A turn-on also drops the
+// already-linked outside-list proposals: apply only accepts those in a
+// people_sync review, and a turn-on never produced them before it read the
+// full directory. Without a directory read (an enabled list still has a
+// draft source) every unlinked regular is classified not_in_pco, so the step
+// still requires a decision for each of them.
+function addNotFoundRegulars(plan, acquired, personLinks) {
+  plan.archive = plan.archive.filter((action) => action.reason !== 'outside_all_sync_sources' ||
+    (!action.linkRequired && acquired.trigger !== 'authority_switch'));
+  plan.unmatchedLocalRegulars = classifyUnlinkedRegulars({
+    individuals: acquired.individuals,
+    personLinks,
+    directorySnapshot: acquired.directorySnapshot,
+    memberExternalIds: acquired.seenMemberExternalIds,
+    pendingIndividualIds: pendingSuggestionIndividualIds(plan),
+  });
+}
+
 function computeProjectedPlan(acquired, correction, matcherResult, effectiveReviewState) {
   const linkedPeople = acquired.linkedPeople || [];
   const planningPeople = [...acquired.snapshot.people, ...acquired.ineligibleMemberPeople, ...linkedPeople];
@@ -1230,10 +1257,14 @@ function computeProjectedPlan(acquired, correction, matcherResult, effectiveRevi
       sourceNames: acquired.batches.map((batch) => batch.effectiveSource.name),
     });
   }
+  if (classifiesNotFoundRegulars(acquired)) addNotFoundRegulars(plan, acquired, correction.projectedLinks);
 
   const externalPeople = [...planningPeople, ...acquired.contextPeople];
   const displayedIds = new Set(externalPeople.map((person) => String(person.id)));
-  const outsideIds = new Set(plan.archive.filter((action) => action.reason === 'outside_all_sync_sources').map((action) => action.externalPersonId));
+  const outsideIds = new Set([
+    ...plan.archive.filter((action) => action.reason === 'outside_all_sync_sources').map((action) => action.externalPersonId),
+    ...plan.unmatchedLocalRegulars.map((action) => action.externalPersonId).filter(Boolean),
+  ]);
   for (const person of acquired.directorySnapshot?.people || []) {
     if (outsideIds.has(String(person.id)) && !displayedIds.has(String(person.id))) externalPeople.push(person);
   }

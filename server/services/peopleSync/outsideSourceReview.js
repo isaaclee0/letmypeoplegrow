@@ -152,4 +152,4 @@ function addOutsideSourceArchiveProposals(plan, {
   return result;
 }
 
-module.exports = { addOutsideSourceArchiveProposals };
+module.exports = { addOutsideSourceArchiveProposals, exactName };

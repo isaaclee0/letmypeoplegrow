@@ -1,7 +1,7 @@
 const Database = require('../../config/database');
 
 const PROVIDERS = new Set(['planning_center', 'elvanto']);
-const TRIGGERS = new Set(['onboarding', 'manual', 'run_now', 'scheduled', 'authority_switch', 'full_reconciliation', 'people_import']);
+const TRIGGERS = new Set(['onboarding', 'manual', 'run_now', 'scheduled', 'authority_switch', 'full_reconciliation', 'people_import', 'setup_review']);
 const FETCH_MODES = new Set(['full', 'incremental']);
 const FINISHED_STATUSES = new Set(['review_required', 'applied', 'cancelled']);
 const COUNT_KEYS = new Set([
