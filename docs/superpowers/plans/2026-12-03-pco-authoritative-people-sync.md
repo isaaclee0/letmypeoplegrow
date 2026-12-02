@@ -16,6 +16,60 @@ not-found step is complete.
 
 **Spec:** `docs/superpowers/specs/2026-12-02-pco-authoritative-people-sync-design.md`
 
+## Implementation and verification · 3 December 2026
+
+The feature implementation is committed at `05a93b9` on `claude/planning-centre-integration-issues-109912`.
+Tasks 0–7 ended at `81597e5`. Tasks 8–13 were completed together on that worktree.
+The task checkboxes below preserve the original implementation recipe. Verification results for Task 14 are recorded at the end.
+
+| Tasks | Implemented behavior |
+|---|---|
+| 8 and 11 | Turn-on, existing-church setup and later unlinks use the signed review. Rejecting a suggested match reveals the affected regular's required decision. An empty review still requires confirmation. |
+| 9 and 10 | A complete read of all enabled lists governs established regulars. A newer read supersedes an older one. Incomplete reads, mass removals and final-list removal have regression coverage. The final-list hold survives reloads and canceled replacement drafts. |
+| 12 | Admins can link a person from People using the stored PCO directory. Both sides of the link, the legacy ID and the audit record are checked or updated together. |
+| 13 | List cards and PCO run history distinguish applied changes from proposed archives and restores. Runs across multiple lists display run totals. |
+
+### Original handoff
+
+Use the existing worktree `.claude/worktrees/planning-centre-integration-issues-109912` on branch
+`claude/planning-centre-integration-issues-109912`. Tasks 0–7 are committed through `81597e5`,
+13 commits ahead of local `main` at `bb8b875`. Claude recorded 1,252 passing server tests at that commit.
+The checkboxes in Tasks 0–7 below are the original instructions. The next implementation work starts at Task 8.
+
+| Order | Deliverable | Evidence to move on |
+|---|---|---|
+| 1 · Task 8 | Finish the two setup entry points from the five uncommitted files listed below. | Both a new PCO church and an existing PCO church can finish. Each unmatched regular has a decision, including one whose suggested match was rejected. |
+| 2 · Tasks 9–10 together | Implement archive eligibility, safeguards and transactional apply as one change. Start with the safeguard tests. | Scheduled sync and Review & sync both archive and restore the right linked regular. Bad reads and missing evidence cause zero automatic off-list archives. |
+| 3 · Tasks 11–12 | Reuse the setup review for people who lose their link. Reuse the directory picker for admin linking from the People page. | A later unlink appears in the panel. Concurrent attempts to claim the same PCO person produce one link and one clear conflict. |
+| 4 · Tasks 13–14 | Show applied changes in list results and run history, then exercise the whole feature against disposable church data. | Per-list counts reconcile with the recorded mutations. Legacy results still render. The full verification below passes. |
+
+### Task 8 handoff
+
+- [ ] Start with `git status --short` and `git diff` in the feature worktree. Keep the edits in
+  `client/src/components/peopleSync/{syncSelections.ts,types.ts}`, `client/src/services/api.ts`,
+  `server/routes/integrations/peopleSync.js` and the untracked `peopleSync.settings.dbintegration.test.js`
+  beside that route. They implement the settings fields, request types, API wrappers and initial selection
+  helpers. The picker, decision form, page wiring and panel banner still need implementation.
+- [ ] Add a regression in `notFoundRegulars.dbintegration.test.js` for this sequence on turn-on **and** standalone
+  setup. Reject a suggested match, attempt Apply, verify setup is still unconfirmed, resolve the resulting
+  regular, then apply successfully. Task 7 validates signed unmatched rows, but the classifier omits people
+  with pending suggestions. Its report confirms that deferring a suggestion can currently bypass the step.
+  Rebuild the signed review with the rejection so the newly unmatched person is actionable before confirmation.
+  Keep the server check in the apply transaction so a stale client cannot confirm an unresolved setup.
+- [ ] Wire `PeopleSyncAuthorityReviewPage.tsx` for turn-on and the integration-wide review page
+  (`PeopleSyncBatchReviewPage.tsx`) for standalone setup through `App.tsx`. Preserve each operation's
+  token kind across previews. Standalone setup sends `reviewTrigger: 'setup_review'` on link previews,
+  household previews and apply. An accepted identity decision satisfies its row exactly once. Exclude
+  not-found IDs from `syncReviewModel.ts`'s legacy archive selections and replace the obsolete
+  “will remain unchanged” display. Cover both routes with page-level tests, including a zero-row confirmation.
+- [ ] Extend `server/services/planningCenter/directoryStore.js` and the client search result with the
+  linked local person's display name and enabled-list membership. Handle legacy PCO IDs and scope both lookups
+  to the church. Use complete reads to distinguish “off list” from “membership unknown”. The current search
+  returns only the linked ID. Exercise the disabled linked result, off-list warning and manual refresh.
+- [ ] Distinguish the settings count of **unlinked** active regulars from the signed review's **unmatched**
+  rows. Pending match suggestions can make these totals differ. Label the panel count for what it measures
+  and use the reviewed rows for decisions. Test a church with one pending suggestion and one unmatched regular.
+
 ## Global Constraints
 
 - Applies only when `getAuthority(churchId).active === 'planning_center'`. Elvanto behaviour is unchanged.
@@ -32,15 +86,18 @@ not-found step is complete.
 - Mass-archive threshold: hold automatic off-list archives when the count is **> 10%** of active linked
   regulars **and > 5** people.
 - Archive is soft (`is_active = 0`) and never deletes attendance.
-- Test commands. Builds/type-checks only run in Docker:
-  - Pure server unit tests: `cd server && node --test <file>`.
-  - Server DB tests (`*.dbintegration.test.js`) and client tests run in the dev containers from the
-    worktree root. Copy `docker-compose.dev.yml` from the main checkout, and
-    `docker-compose.worktree-override.yml.example` to `docker-compose.worktree-override.yml`. Then use
-    `DC="docker-compose -f docker-compose.dev.yml -f docker-compose.worktree-override.yml"`:
-    - server: `$DC exec server node --test <file>`
-    - client: `$DC exec client npx vitest run <file>`
-- Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Use the worktree's disposable Docker runners for DB tests, client tests and builds. The standard dev
+  Compose override shares the main checkout's church data volume. From the worktree root, the following
+  commands build images from the current files and run the first focused checks. Rebuild the relevant
+  image after subsequent edits when using these commands. Historical `$DC exec` examples below refer to
+  commands to run inside the corresponding test image.
+
+```sh
+docker build -f Dockerfile.server.dev -t lmpg-server-test .
+docker build -f Dockerfile.client.dev -t lmpg-client-test .
+docker run --rm lmpg-server-test node --test routes/integrations/peopleSync.settings.dbintegration.test.js services/peopleSync/notFoundRegulars.dbintegration.test.js
+docker run --rm lmpg-client-test npx vitest run src/components/peopleSync src/pages/PeopleSyncAuthorityReviewPage.test.tsx src/pages/PeopleSyncBatchReviewPage.test.tsx
+```
 
 ## Review Focus
 
@@ -367,7 +424,8 @@ These blocks apply regardless of `peopleEditingLocked`.
     - "Not found in Planning Center": Link to a PCO person (opens the picker), Archive, or Keep as visitor.
   - Linking a picked person who isn't a member of any enabled list shows: "This person isn't on any of your
     lists, so they'll be archived at the next sync unless you add them to a list in Planning Center."
-  - Banner copy: "Finish setting up: N regulars weren't found in Planning Center." When N is 0: "Planning
+  - Before the directory review, label the local count “N regulars aren't linked to Planning Center.”
+    Show the confirmed unmatched total in the review once the directory has been read. When the count is 0: "Planning
     Center now decides who's a regular. People on none of your lists will be archived automatically." with a
     "Confirm" button.
 
@@ -385,14 +443,29 @@ These blocks apply regardless of `peopleEditingLocked`.
 
 ### Task 9: Off-list linked regulars are archived automatically
 
+Implement and verify Tasks 9 and 10 together before enabling the new lifecycle rule on either entry point.
+The existing scheduled job is triggered by one batch, but its orchestrator already reads the enabled lists
+together. Use that complete union. A batch-scoped or draft preview cannot establish church-wide absence.
+
 **Files:**
 - Modify: `server/services/peopleSync/plan.js` (~line 274, the "retain their local lifecycle" branch)
 - Modify: `server/services/peopleSync/orchestrator.js` (pass `settings.authoritativeRulesConfirmed` into
   `computePeopleSyncPlan`)
 - Test: `server/services/peopleSync/plan.test.js`
+- Also modify `server/services/peopleSync/reconciliationApply.js` and `apply.js`. Today
+  `acceptAutomaticActions` accepts only terminal-state archive reasons, and `outsideSourceLinksWithConnection`
+  requires an interactive review even for an established off-list link. Add a distinct path for verified
+  established links. Recheck church authority, sync and confirmation settings, source configuration,
+  active regular status and the exact link inside apply. Keep guessed links on the signed manual path.
+- Test both apply entry points against SQLite. Put one linked person only on list B and trigger the
+  schedule from list A. Remove them from B, apply once, repeat the run, then return them to B. Assert one
+  soft archive, one restore, unchanged attendance rows and no duplicate audit events. Include both visitor
+  types with active and terminal PCO statuses. The terminal branch currently tests local activity only.
+  Cover a local person changed to visitor or unlinked between planning and apply.
 
 **Interfaces:**
-- Consumes: `input.settings.authoritativeRulesConfirmed: boolean` (Task 3, via `getSyncSettings`).
+- Consumes: `input.settings.authoritativeRulesConfirmed: boolean`. Task 3 exposes the marker through
+  `getPeopleSyncPolicy`. Thread that value into the orchestrator's separate `getSyncSettings` path and the planner.
 - Produces: `plan.archive` entries `{ id: actionId('archive', externalPersonId, individualId), externalPersonId,
   individualId, reason: 'outside_all_sync_sources', automatic: true }` when **all** hold:
   - `input.provider === 'planning_center'` and `input.authoritative`;
@@ -422,13 +495,30 @@ These blocks apply regardless of `peopleEditingLocked`.
 
 ### Task 10: Guardrails for silent archiving
 
+- [ ] Exercise missing, partial, failed and unexpectedly empty list reads on the scheduled and reviewed
+  paths. Preserve the existing early exit for drafts, invalid connections and incomplete source reads.
+  Record the source problem and surface it to the admin. A review may offer individual archive decisions
+  only when it can identify those individuals from trustworthy evidence. A fresh complete read must clear
+  a transient hold. Verify that a paused scheduler performs no roster writes.
+- [ ] Exercise removing the last list through the real route. With zero enabled batches, the scheduler has
+  nothing due and `loadPreconditions` returns `SYNC_NO_BATCHES`. Make the held review reachable from the
+  removal flow itself, preserving the affected IDs and source revision before deletion. Recheck current
+  links and configuration on approval. Cover a newly configured list whose membership was never recorded.
+  Return unknown impact until a complete read exists, including when other enabled lists lack coverage.
+  Distinguish a confirmed empty list from a never-read one in the stored read metadata.
+- [ ] Hold the whole proposed off-list set at 6 of 40, allow 5 of 20, allow 6 of 60 (exactly 10%),
+  and allow 6 of 100 if the reads are healthy. In a held review, “leave for now” must recur on the next
+  run without creating a persistent keep. Test identical IDs on consecutive runs, reordered IDs and a
+  changed set with the same count. Each genuinely changed set should generate one notification.
+
 **Files:**
 - Create: `server/services/peopleSync/archiveGuardrails.js`
 - Test: `server/services/peopleSync/archiveGuardrails.test.js`
 - Modify: `server/services/peopleSync/orchestrator.js` (apply the guardrail to the plan before
   `hasHeldItems`/apply, for every trigger)
-- Modify: `server/services/peopleSync/reviewNotification.js` + `people_sync_settings` (add
-  `last_held_archive_digest TEXT`, schema + guarded migration)
+- Modify: `server/services/peopleSync/reviewNotification.js`. Extend the existing per-church,
+  per-provider run notification fingerprint with the sorted held archive identities for PCO. Preserve
+  notification handling for other review items.
 
 **Interfaces:**
 - Produces:
@@ -440,8 +530,8 @@ These blocks apply regardless of `peopleEditingLocked`.
     > activeLinkedRegularCount * MASS_ARCHIVE_SHARE`.
   - `allSourcesHealthy` is false if any enabled batch snapshot is incomplete or has `sourceStatus` in
     `missing | error`, or `operationalState === 'source_review_required'`.
-  - `notifyReviewRequired` skips sending when the held set's digest (sorted held archive ids, sha256) equals
-    `last_held_archive_digest`, and stores the new digest when it sends.
+  - `notifyReviewRequired` uses `people_sync_runs.review_notification_fingerprint` to compare runs.
+    Verify that repeated scheduled batches and retries produce one notification per recipient for the same held set.
 
 - [ ] **Step 1: Failing tests:**
   - `holds all off-list archives when one source returned incomplete` (Review Focus 1);
@@ -461,8 +551,7 @@ These blocks apply regardless of `peopleEditingLocked`.
 ### Task 11: Banner for regulars unlinked after setup
 
 **Files:**
-- Modify: `server/routes/integrations.js`: `GET /planning-center/unlinked-regulars` → `{ count }`, counting
-  active unlinked regulars. Only meaningful when the marker is set.
+- Reuse `unlinkedActiveRegulars` and `authoritativeRulesConfirmed` from the Task 8 settings response.
 - Modify: `client/src/components/integrations/PlanningCenterIntegrationPanel.tsx`
 - Test: extend `client/src/components/integrations/*.test.tsx` (or create
   `PlanningCenterIntegrationPanel.test.tsx`)
@@ -474,7 +563,9 @@ These blocks apply regardless of `peopleEditingLocked`.
 
 - [ ] **Step 1: Failing test:** `shows the unlinked banner only when count > 0 and rules are confirmed`.
 - [ ] **Step 2:** Run in the client container. Expected: FAIL.
-- [ ] **Step 3:** Implement the route and banner.
+- [ ] **Step 3:** Implement the banner using the existing settings request. Reuse the setup review.
+  Test a later unlink with the marker still set. Other linked regulars continue syncing and the
+  newly unlinked regular causes neither an automatic archive nor a nightly review notification.
 - [ ] **Step 4:** Run. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(sync): surface regulars that lost their Planning Center link`.
 
@@ -483,17 +574,19 @@ These blocks apply regardless of `peopleEditingLocked`.
 ### Task 12: Link to a Planning Center person from the People page
 
 **Files:**
-- Modify: `server/routes/integrations.js`: `POST /planning-center/links` with body `{ individualId,
+- Modify: `server/routes/integrations/planningCenterPeopleSync.js`: `POST /planning-center/links` with body `{ individualId,
   externalPersonId }`. Admin only.
 - Create: `server/services/peopleSync/manualLink.js` (+ `manualLink.dbintegration.test.js`)
-- Modify: People page person actions (admin only, unlinked regulars and visitors): "Link to Planning Center
+- Modify: `client/src/pages/PeoplePage.tsx` person actions (admin only, unlinked regulars and visitors): "Link to Planning Center
   person…" opens `PcoPersonPicker`.
 
 **Interfaces:**
 - Consumes: `PcoPersonPicker` (Task 8), `directoryStore.searchDirectory` (Task 4).
 - Produces: `manualLink.linkPerson(churchId, { individualId, externalPersonId, actorUserId }) -> Promise<{
-  linked: true }>`. It writes the link via the same link repository function the apply path uses (look up
-  `linkRepository.js`) and writes an audit row. It throws an error with code `PCO_ALREADY_LINKED` (HTTP 409,
+  linked: true }>`. In one church-scoped transaction verify active PCO authority, local eligibility,
+  directory target and both ends of the link, including legacy IDs. Use
+  `linkRepository.upsertPersonLinkWithConnection`, synchronize `individuals.planning_center_id` in the
+  same transaction as reviewed apply does, and record the actor in the audit trail. It throws an error with code `PCO_ALREADY_LINKED` (HTTP 409,
   message "That Planning Center person is already linked to <name>.") if either side is already linked.
   Visitors are linked as they are; the next sync promotes them.
 
@@ -502,6 +595,9 @@ These blocks apply regardless of `peopleEditingLocked`.
   - `refuses a PCO person already linked to someone else` (Review Focus 5);
   - `refuses an individual already linked`;
   - `isolates churches`.
+  - Submit two admin requests for the same PCO person with different local IDs. Expect one successful
+    link and one 409. A previously opened review touching that link must return stale on apply. Test a
+    non-admin request, an off-list warning and an on-list visitor promoted by the next sync with attendance intact.
 - [ ] **Step 2:** Run in the server container. Expected: FAIL.
 - [ ] **Step 3:** Implement the module, route and People page action. Show the Task 8 off-list warning when the
   picked person isn't on an enabled list.
@@ -529,6 +625,10 @@ These blocks apply regardless of `peopleEditingLocked`.
   - `recordBatchResult stores counts`;
   - `formatLastSyncResult renders "3 people archived · 1 person reactivated"`;
   - `formatLastSyncResult still renders legacy "applied"`.
+  - Use actual committed changes for counts. Show a held archive in pending review and zero applied
+    archives until it is approved. Exercise both scheduler and interactive results, plus a retry with
+    zero changes. When a run spans multiple lists, label church-wide totals as run totals wherever shown.
+    Only label a count list-specific when the recorded membership supports attribution.
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run. Expected: PASS.
@@ -538,12 +638,41 @@ These blocks apply regardless of `peopleEditingLocked`.
 
 ### Task 14: Whole-branch verification
 
-- [ ] **Step 1:** In the server container, run
-  `node --test services/peopleSync/ services/planningCenter/`. Expected: `fail 0`. Report any failure by name.
-- [ ] **Step 2:** In the client container, run `npm test`. Expected: all pass.
-- [ ] **Step 3:** Rebuild the dev stack (`$DC build server client && $DC up -d`) and check logs for errors.
-- [ ] **Step 4:** Manual check against the dev data:
-  - open the Planning Center panel and see the setup banner;
-  - run the setup review and see the two groups;
-  - confirm, then build a review: off-list linked regulars show as automatic archives, not decisions;
-  - adding a regular on the attendance page is refused.
+- [x] Rebuild both test images at the final worktree revision using the commands under Global Constraints.
+  Run the server suites from Task 7 plus the tests for affected people, family, attendance, import and
+  export routes. In the client image, run the full Vitest suite, TypeScript and the production PWA build.
+
+```sh
+docker run --rm --network none lmpg-server-test sh -c 'node --test --test-concurrency=3 services/peopleSync/*.test.js services/planningCenter/*.test.js services/peopleImport/*.test.js routes/integrations/*.test.js'
+docker run --rm --network none lmpg-server-test sh -c 'set -e; for suite in routes/*.test.js; do node "$suite"; done'
+docker run --rm --network none lmpg-server-test sh -c 'node --test services/elvanto/*.test.js services/planningCenterSync.test.js'
+docker run --rm --network none lmpg-client-test npm test -- --maxWorkers=2 --testTimeout=25000
+docker run --rm --network none lmpg-client-test npx tsc --noEmit
+docker run --rm --network none -v "$PWD/VERSION:/VERSION:ro" lmpg-client-test npm run build
+```
+
+- [x] In a disposable fixture church with two lists, perform fresh turn-on, existing-church setup and the
+  zero-unmatched confirmation. Try rejecting a match, linking a visitor and removing a list. Check the
+  removal estimate, held archive approval, “leave for now”, restore on reappearance, and the actual audit
+  and attendance rows after each. Exercise add-regular and add-visitor through the People and attendance
+  screens. Saving a list must still open the all-lists review. Include an Elvanto regression case.
+- [x] Record the verified commit, test results and any untested manual paths before marking the feature ready.
+
+### Verification results for `05a93b9`
+
+| Check | Result |
+|---|---|
+| People sync, Planning Center, people import, and integration routes | 1,297 passed |
+| All 33 top-level server route test files | 210 passed |
+| Elvanto services and the Planning Center sync service | 123 passed |
+| Full client Vitest suite | 856 passed across 103 files |
+| Production PWA | Service worker generated and Vite build passed |
+| Standalone client type check | Fails at the inherited TypeScript 6 `moduleResolution` deprecation (TS5107). With `--ignoreDeprecations 6.0`, both Claude's handoff and the completed feature report 309 source diagnostics, with identical counts by file and error code. |
+
+Chrome exercised fresh activation, existing-church setup, rejection and resolution of a suggested match, empty setup confirmation, and the later-unlink review using fixture API responses. Chrome also exercised the People and Attendance screens against authenticated local routes and disposable SQLite data. Manual linking preserved the visitor's attendance and recorded the acting admin. Both screens allowed visitor creation under PCO authority.
+
+In Chrome, deleting the final list showed an impact of two regulars. Both stayed active after leaving and reopening the review. Approving one archive produced one applied change in run history and left the other person available for review. Both links and all three historical attendance rows survived. The audit identified the acting admin, archived person, removed source revision and applied run.
+
+With one active list, saving a second list as a draft in Chrome opened the integration-wide review and displayed both lists. SQLite contained the new draft and showed no attendance or archive changes.
+
+SQLite integration tests exercised two-list archive and restoration, held changes, conflicting reads, retries and audit history. The provider inputs were fixtures and all church data used for verification was disposable. Live Planning Center OAuth and network requests were outside this run.
