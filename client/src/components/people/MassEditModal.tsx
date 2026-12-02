@@ -2,6 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { XMarkIcon } from '@heroicons/react/24/outline';
 import BadgeEditor from './BadgeEditor';
+import { REGULARS_FROM_LISTS_NOTE } from '../../utils/authorityLock';
 
 interface Family {
   id: number;
@@ -48,6 +49,7 @@ interface MassEditModalProps {
   managedByLabel?: string;
   lockedCount?: number;
   providerNote?: React.ReactNode;
+  canAddRegulars?: boolean;
 }
 
 const MassEditModal: React.FC<MassEditModalProps> = ({
@@ -66,6 +68,7 @@ const MassEditModal: React.FC<MassEditModalProps> = ({
   managedByLabel = 'the authoritative people source',
   lockedCount = 0,
   providerNote,
+  canAddRegulars = true,
 }) => {
   // Determine if this is a child (for showing badge editor)
   const isEditingChild = massEdit.isChild === 'true';
@@ -207,11 +210,11 @@ const MassEditModal: React.FC<MassEditModalProps> = ({
                   className={`mt-1 block w-full border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 ${lockManagedFields ? 'opacity-60 cursor-not-allowed' : ''}`}
                 >
                   <option value="">Do not change</option>
-                  <option value="regular">Regular</option>
+                  <option value="regular" disabled={!canAddRegulars}>Regular</option>
                   <option value="local_visitor">Local Visitor</option>
                   <option value="traveller_visitor">Traveller Visitor</option>
                 </select>
-                <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">Select a type to change all selected people to that type</div>
+                <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">{canAddRegulars ? 'Select a type to change all selected people to that type' : REGULARS_FROM_LISTS_NOTE}</div>
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Adult / Child</label>

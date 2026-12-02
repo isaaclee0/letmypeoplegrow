@@ -16,7 +16,7 @@ import NotesModal from '../components/people/NotesModal';
 import AttendanceHistoryModal from '../components/people/AttendanceHistoryModal';
 import PersonCard from '../components/people/PersonCard';
 import { generateFamilyName } from '../utils/familyNameUtils';
-import { authorityLabel, isAuthorityLocked } from '../utils/authorityLock';
+import { authorityLabel, canAddRegulars, isAuthorityLocked } from '../utils/authorityLock';
 import type { AuthorityProvider, ExternalLinks } from '../components/peopleSync/types';
 import SampleDataBanner from '../components/SampleDataBanner';
 import { validatePerson, validateMultiplePeople, sanitizeText } from '../utils/validationUtils';
@@ -193,6 +193,7 @@ const PeoplePage: React.FC = () => {
   const [families, setFamilies] = useState<Family[]>([]);
   const [authorityProvider, setAuthorityProvider] = useState<AuthorityProvider>('none');
   const [peopleEditingLocked, setPeopleEditingLocked] = useState(true);
+  const regularsAllowed = canAddRegulars(authorityProvider);
   const [peopleSyncEnabled, setPeopleSyncEnabled] = useState(true);
   const [providerNoticeAction, setProviderNoticeAction] = useState<'archive' | 'delete' | null>(null);
   const [planningCenterTrackBackgroundChecks, setPlanningCenterTrackBackgroundChecks] = useState(false);
@@ -659,11 +660,11 @@ const PeoplePage: React.FC = () => {
     }
   };
 
-  const restorePerson = async (personId: number) => {
+  const restorePerson = async (personId: number, restoreAs?: 'local_visitor' | 'traveller_visitor') => {
     try {
       setIsLoading(true);
       setError('');
-      await individualsAPI.restore(personId);
+      await (restoreAs ? individualsAPI.restore(personId, restoreAs) : individualsAPI.restore(personId));
       await loadPeople();
       await loadArchivedPeople();
       showSuccess('Person restored');
@@ -672,6 +673,19 @@ const PeoplePage: React.FC = () => {
     } finally {
       setIsLoading(false);
     }
+  };
+
+  // Under Planning Center, restoring a linked person is blocked (they return via
+  // their list at the next sync) and an unlinked archived regular can only come
+  // back as a visitor.
+  const restoreMenuItems = (person: Person) => {
+    const icon = <ArrowPathIcon className="h-4 w-4" />;
+    if (regularsAllowed) return [{ label: 'Restore', icon, onClick: () => restorePerson(person.id) }];
+    if (person.externalLinks?.planning_center) return [];
+    if (person.peopleType === 'regular') {
+      return [{ label: 'Restore as visitor', icon, onClick: () => restorePerson(person.id, 'local_visitor') }];
+    }
+    return [{ label: 'Restore', icon, onClick: () => restorePerson(person.id) }];
   };
 
   const confirmPermanentDelete = (personId: number, personName: string) => {
@@ -1505,6 +1519,7 @@ const PeoplePage: React.FC = () => {
           return n + (personAuthorityPermissions(p?.externalLinks, authorityProvider, peopleEditingLocked).locked ? 1 : 0);
         }, 0)}
         lockManagedFields={selectedHasAuthorityLock}
+        canAddRegulars={regularsAllowed}
         managedByLabel={authorityLabel(authorityProvider)}
         providerNote={authorityProvider !== 'none' && selectedHasProviderLink
           ? <ProviderManagedPeopleNote provider={authorityProvider} syncEnabled={peopleSyncEnabled} editingLocked={peopleEditingLocked} canViewSyncSchedule={isAdmin} /> : undefined}
@@ -1634,6 +1649,7 @@ const PeoplePage: React.FC = () => {
           familyEditor={familyEditor}
           setFamilyEditor={setFamilyEditor}
           people={people}
+          canAddRegulars={regularsAllowed}
           onSave={async () => {
             try {
               setIsLoading(true);
@@ -2532,11 +2548,7 @@ const PeoplePage: React.FC = () => {
                         onClick: () => setProviderNoticeAction('delete'),
                         hidden: !isAdmin,
                       }] : [
-                        {
-                          label: 'Restore',
-                          icon: <ArrowPathIcon className="h-4 w-4" />,
-                          onClick: () => restorePerson(person.id)
-                        },
+                        ...restoreMenuItems(person),
                         {
                           label: 'Delete Permanently',
                           icon: <TrashIcon className="h-4 w-4" />,
@@ -2558,6 +2570,7 @@ const PeoplePage: React.FC = () => {
       {/* Add People Modal */}
       <AddPeopleModal
         allowManual={authorityProvider === 'none' || !peopleEditingLocked}
+        canAddRegulars={regularsAllowed}
         providerContent={isAdmin ? <PeopleImportDialog embedded isOpen={showAddModal}
           allowImport={authorityProvider === 'none' || !peopleEditingLocked}
           onClose={() => setShowAddModal(false)}

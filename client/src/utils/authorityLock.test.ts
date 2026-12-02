@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isAuthorityLocked, authorityLabel, PEOPLE_SOURCE_LOCKED } from './authorityLock';
+import { isAuthorityLocked, authorityLabel, canAddRegulars, REGULARS_FROM_LISTS_NOTE, PEOPLE_SOURCE_LOCKED } from './authorityLock';
 
 describe('isAuthorityLocked', () => {
   it('is locked when the active authority has a matching external link', () => {
@@ -44,5 +44,18 @@ describe('authorityLabel', () => {
 describe('PEOPLE_SOURCE_LOCKED', () => {
   it('matches the server error code (services/peopleSync/authority.js)', () => {
     expect(PEOPLE_SOURCE_LOCKED).toBe('PEOPLE_SOURCE_LOCKED');
+  });
+});
+
+describe('canAddRegulars', () => {
+  it('is false while Planning Center is the people source', () => {
+    expect(canAddRegulars('planning_center')).toBe(false);
+  });
+  it('is true with no authority and for Elvanto', () => {
+    expect(canAddRegulars('none')).toBe(true);
+    expect(canAddRegulars('elvanto')).toBe(true);
+  });
+  it('exposes the explanatory note', () => {
+    expect(REGULARS_FROM_LISTS_NOTE).toBe('Regulars come from your Planning Center lists.');
   });
 });

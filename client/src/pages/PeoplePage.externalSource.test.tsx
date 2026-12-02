@@ -182,6 +182,29 @@ describe('PeoplePage external source filter', () => {
     expect(await screen.findByText('Person restored')).toBeInTheDocument();
   });
 
+  it('restores an unlinked archived regular as a visitor while Planning Center owns people', async () => {
+    const user = userEvent.setup();
+    const restore = vi.spyOn(individualsAPI, 'restore').mockResolvedValue({ data: {} } as never);
+    renderPeoplePage({ authorityProvider: 'planning_center', people: [], archivedPeople: [person(1)] });
+    await user.click(await screen.findByRole('button', { name: 'Show (1)' }));
+    await user.click(screen.getByTitle('More actions'));
+    expect(screen.queryByRole('button', { name: 'Restore' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Restore as visitor' }));
+    await waitFor(() => expect(restore).toHaveBeenCalledWith(1, 'local_visitor'));
+  });
+
+  it('offers no restore for a linked archived person while Planning Center owns people, even when editing is unlocked', async () => {
+    const user = userEvent.setup();
+    renderPeoplePage({
+      authorityProvider: 'planning_center', people: [], peopleEditingLocked: false,
+      archivedPeople: [person(1, { externalLinks: { planning_center: 'pco-1' } })],
+    });
+    await user.click(await screen.findByRole('button', { name: 'Show (1)' }));
+    await user.click(screen.getByTitle('More actions'));
+    expect(screen.queryByRole('button', { name: /Restore/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete Permanently' })).toBeInTheDocument();
+  });
+
   it('does not offer coordinator lifecycle actions for locked archived people', async () => {
     const user = userEvent.setup();
     renderPeoplePage({

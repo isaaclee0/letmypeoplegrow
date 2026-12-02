@@ -1,5 +1,6 @@
 import React from 'react';
 import { XMarkIcon } from '@heroicons/react/24/outline';
+import { REGULARS_FROM_LISTS_NOTE } from '../../utils/authorityLock';
 
 interface Person {
   id: number;
@@ -25,6 +26,7 @@ interface FamilyEditorModalProps {
   onSave: () => Promise<void>;
   error?: string;
   isLoading?: boolean;
+  canAddRegulars?: boolean;
 }
 
 const FamilyEditorModal: React.FC<FamilyEditorModalProps> = ({
@@ -35,7 +37,8 @@ const FamilyEditorModal: React.FC<FamilyEditorModalProps> = ({
   people,
   onSave,
   error,
-  isLoading = false
+  isLoading = false,
+  canAddRegulars = true
 }) => {
   if (!isOpen) return null;
 
@@ -74,10 +77,11 @@ const FamilyEditorModal: React.FC<FamilyEditorModalProps> = ({
                   onChange={(e) => setFamilyEditor(d => ({ ...d, familyType: e.target.value as any }))} 
                   className="mt-1 block w-full border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500"
                 >
-                  <option value="regular">Regular</option>
+                  <option value="regular" disabled={!canAddRegulars && familyEditor.familyType !== 'regular'}>Regular</option>
                   <option value="local_visitor">Local Visitor</option>
                   <option value="traveller_visitor">Traveller Visitor</option>
                 </select>
+                {!canAddRegulars && <div className="text-xs text-gray-500 dark:text-gray-400 mt-1">{REGULARS_FROM_LISTS_NOTE}</div>}
               </div>
             </div>
 

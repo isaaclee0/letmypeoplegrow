@@ -963,8 +963,8 @@ export const individualsAPI = {
     
   delete: (id: number) => 
     api.delete(`/individuals/${id}`),
-  restore: (id: number) =>
-    api.post(`/individuals/${id}/restore`),
+  restore: (id: number, restoreAs?: 'local_visitor' | 'traveller_visitor') =>
+    restoreAs ? api.post(`/individuals/${id}/restore`, { restoreAs }) : api.post(`/individuals/${id}/restore`),
   permanentDelete: (id: number) =>
     api.delete(`/individuals/${id}/permanent`),
     
