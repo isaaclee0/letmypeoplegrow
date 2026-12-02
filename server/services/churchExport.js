@@ -20,6 +20,7 @@ const exportTables = new Set(`
   people_sync_household_preferences people_sync_local_households people_sync_review_applications
   people_sync_migration_issues people_sync_settings people_sync_batches people_sync_runs
   people_sync_batch_identity_projection_states people_sync_batch_identity_projection_items
+  people_sync_source_members planning_center_directory
 `.trim().split(/\s+/));
 const internalTables = new Set(['migrations', 'otc_codes', 'sms_send_log', 'people_sync_authority_preview_intents']);
 
