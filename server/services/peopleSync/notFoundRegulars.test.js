@@ -65,6 +65,45 @@ test('a compatibility planning_center_id on another person also counts as linked
   assert.equal(classifyUnlinkedRegulars(input).find((row) => row.individualId === 11).group, 'not_in_pco');
 });
 
+test('two unlinked local namesakes are both not_in_pco, never two off-list rows for one PCO person', () => {
+  const input = fixture();
+  input.individuals.push({ id: 12, firstName: 'Ada', lastName: 'Reed', peopleType: 'regular', isActive: true, planningCenterId: null });
+  assert.deepEqual(classifyUnlinkedRegulars(input), [
+    { id: 'unmatchedLocalRegulars:11', individualId: 11, group: 'not_in_pco', externalPersonId: null },
+    { id: 'unmatchedLocalRegulars:12', individualId: 12, group: 'not_in_pco', externalPersonId: null },
+  ]);
+});
+
+for (const namesake of [
+  { label: 'an inactive', peopleType: 'regular', isActive: false },
+  { label: 'a visitor', peopleType: 'local_visitor', isActive: true },
+]) {
+  test(`${namesake.label} local namesake keeps the off-list match ambiguous`, () => {
+    const input = fixture();
+    input.individuals.push({ id: 30, firstName: 'Ada', lastName: 'Reed', peopleType: namesake.peopleType, isActive: namesake.isActive, planningCenterId: null });
+    assert.deepEqual(classifyUnlinkedRegulars(input), [
+      { id: 'unmatchedLocalRegulars:11', individualId: 11, group: 'not_in_pco', externalPersonId: null },
+    ]);
+  });
+}
+
+test('a recorded "not this person" exclusion makes the person not_in_pco', () => {
+  const input = fixture();
+  input.matchReviewState = { exclusions: [{ externalPersonId: 'pco-ada', individualId: 11 }], holds: [] };
+  assert.equal(classifyUnlinkedRegulars(input)[0].group, 'not_in_pco');
+  // An exclusion for a different local person does not affect this one.
+  input.matchReviewState = { exclusions: [{ externalPersonId: 'pco-ada', individualId: 99 }], holds: [] };
+  assert.equal(classifyUnlinkedRegulars(input)[0].group, 'in_pco_off_list');
+});
+
+test('a held PCO identity makes the person not_in_pco', () => {
+  const input = fixture();
+  input.matchReviewState = { exclusions: [], holds: [{ externalPersonId: 'pco-ada' }] };
+  assert.deepEqual(classifyUnlinkedRegulars(input), [
+    { id: 'unmatchedLocalRegulars:11', individualId: 11, group: 'not_in_pco', externalPersonId: null },
+  ]);
+});
+
 test('ignores visitors even when their name matches an off-list PCO person', () => {
   const input = fixture();
   input.individuals = [

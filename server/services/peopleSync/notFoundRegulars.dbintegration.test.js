@@ -157,3 +157,10 @@ test('an ordinary manual review leaves the not-found bucket empty and keeps the 
   const outside = review.plan.archive.filter((action) => action.reason === 'outside_all_sync_sources');
   assert.deepEqual(outside.map((action) => [action.individualId, action.linkRequired]).sort(), [[1, true], [5, false]]);
 }));
+
+test('a stored "not this person" exclusion keeps a turn-on row out of the off-list group', async () => withTestChurchDb(async (churchId) => {
+  const { deps } = await fixture(churchId, { authorityProvider: 'none' });
+  await Database.query("INSERT INTO people_sync_match_exclusions(church_id,provider,external_person_id,individual_id) VALUES(?,'planning_center','nora',1)", [churchId]);
+  const review = await orchestrator.previewAuthoritySwitch({ churchId, provider: 'planning_center' }, deps);
+  assert.deepEqual(review.plan.unmatchedLocalRegulars, [notFoundRow(1), notFoundRow(2)]);
+}));

@@ -1196,7 +1196,7 @@ function needsNotFoundDirectory(input) {
 // the reviewed lists, draft or active (drafts become active on apply). If the
 // adapter cannot read a directory, every unlinked regular is not_in_pco, so
 // the step still requires a decision for each of them.
-function addNotFoundRegulars(plan, acquired, personLinks) {
+function addNotFoundRegulars(plan, acquired, personLinks, matchReviewState) {
   plan.archive = plan.archive.filter((action) => action.reason !== 'outside_all_sync_sources' ||
     (!action.linkRequired && acquired.trigger !== 'authority_switch'));
   plan.unmatchedLocalRegulars = classifyUnlinkedRegulars({
@@ -1205,6 +1205,7 @@ function addNotFoundRegulars(plan, acquired, personLinks) {
     directorySnapshot: acquired.directorySnapshot,
     memberExternalIds: acquired.seenMemberExternalIds,
     pendingIndividualIds: pendingSuggestionIndividualIds(plan),
+    matchReviewState,
   });
 }
 
@@ -1264,7 +1265,7 @@ function computeProjectedPlan(acquired, correction, matcherResult, effectiveRevi
       sourceNames: acquired.batches.map((batch) => batch.effectiveSource.name),
     });
   }
-  if (classifiesNotFoundRegulars(acquired)) addNotFoundRegulars(plan, acquired, correction.projectedLinks);
+  if (classifiesNotFoundRegulars(acquired)) addNotFoundRegulars(plan, acquired, correction.projectedLinks, effectiveReviewState);
 
   const externalPeople = [...planningPeople, ...acquired.contextPeople];
   const displayedIds = new Set(externalPeople.map((person) => String(person.id)));

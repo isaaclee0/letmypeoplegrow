@@ -5,16 +5,17 @@
 // the standalone setup review. Pure: it reads the plan inputs and never
 // mutates them.
 //
-// - in_pco_off_list: one active directory person has exactly this name, is on
-//   none of the enabled lists, and is not linked to anyone. Linking them would
-//   only get them archived at the next sync, so the step offers archive or
-//   keep-as-visitor.
-// - not_in_pco: everyone else, including duplicate-name and inactive matches.
+// - in_pco_off_list: the unique exact-name directory match used for
+//   outside-list archive proposals (outsideSourceReview.uniqueExactNameMatch),
+//   on none of the enabled lists. Linking them would only get them archived
+//   at the next sync, so the step offers archive or keep-as-visitor.
+// - not_in_pco: everyone else, including namesakes, held or excluded
+//   identities, and inactive matches.
 //
 // People named by a pending identity suggestion in the same review are left
 // to that suggestion's own section.
 
-const { exactName } = require('./outsideSourceReview');
+const { buildIdentityIndex, uniqueExactNameMatch } = require('./outsideSourceReview');
 
 const localId = (value) => Number.isSafeInteger(value) && value > 0 ? value : null;
 const externalId = (value) => value == null || String(value).trim() === '' ? null : String(value);
@@ -36,54 +37,23 @@ function pendingSuggestionIndividualIds(plan) {
 
 function classifyUnlinkedRegulars({
   individuals = [], personLinks = [], directorySnapshot = null, memberExternalIds = new Set(), pendingIndividualIds = new Set(),
+  matchReviewState = {},
 } = {}) {
-  const linkedLocal = new Set();
-  const linkedExternal = new Set();
-  for (const link of asArray(personLinks)) {
-    if (link?.provider != null && link.provider !== 'planning_center') continue;
-    const id = localId(link?.individualId);
-    const providerId = externalId(link?.externalPersonId);
-    if (id === null || providerId === null) continue;
-    linkedLocal.add(id);
-    linkedExternal.add(providerId);
-  }
-  for (const person of asArray(individuals)) {
-    const compatibilityId = externalId(person?.planningCenterId);
-    if (compatibilityId !== null) linkedExternal.add(compatibilityId);
-  }
-
+  // The same exact-name rule as outside-list archive proposals: any local or
+  // directory namesake, existing link, hold, or "not this person" exclusion
+  // makes the person not_in_pco, where every choice stays available.
+  const index = buildIdentityIndex({
+    directorySnapshot: directorySnapshot?.complete === true ? directorySnapshot : null,
+    individuals, personLinks, matchReviewState,
+  });
   const members = new Set([...(memberExternalIds || [])].map(externalId).filter(Boolean));
-  const directoryNames = new Map();
-  const directoryById = new Map();
-  if (directorySnapshot?.complete === true) {
-    for (const person of asArray(directorySnapshot.people)) {
-      const id = externalId(person?.id);
-      const key = exactName(person);
-      if (id === null || !key) continue;
-      directoryById.set(id, person);
-      if (!directoryNames.has(key)) directoryNames.set(key, new Set());
-      directoryNames.get(key).add(id);
-    }
-  }
-  const offListMatch = (person) => {
-    const key = exactName(person);
-    const candidates = key ? directoryNames.get(key) : null;
-    if (!candidates || candidates.size !== 1) return null;
-    const [id] = candidates;
-    const external = directoryById.get(id);
-    if (String(external?.state ?? external?.status ?? '').trim().toLowerCase() !== 'active') return null;
-    return members.has(id) || linkedExternal.has(id) ? null : id;
-  };
 
-  const seen = new Set();
   const rows = [];
-  for (const person of asArray(individuals)) {
-    const individualId = localId(person?.id);
-    if (individualId === null || seen.has(individualId)) continue;
-    seen.add(individualId);
-    if (person.peopleType !== 'regular' || !isActive(person) || linkedLocal.has(individualId) ||
+  for (const [individualId, person] of [...index.localById].sort(([a], [b]) => a - b)) {
+    if (person.peopleType !== 'regular' || !isActive(person) || index.linksByLocal.has(individualId) ||
         externalId(person.planningCenterId) !== null || pendingIndividualIds?.has(individualId)) continue;
-    const externalPersonId = offListMatch(person);
+    const match = uniqueExactNameMatch(index, individualId, person);
+    const externalPersonId = match !== null && !members.has(match) ? match : null;
     rows.push({
       id: `unmatchedLocalRegulars:${individualId}`,
       individualId,
@@ -91,7 +61,7 @@ function classifyUnlinkedRegulars({
       externalPersonId,
     });
   }
-  return rows.sort((a, b) => a.individualId - b.individualId);
+  return rows;
 }
 
 module.exports = { classifyUnlinkedRegulars, pendingSuggestionIndividualIds };
