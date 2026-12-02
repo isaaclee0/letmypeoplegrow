@@ -1,5 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { PEOPLE_SOURCE_LOCKED } = require('./authority');
 const { evaluate } = require('./regularGuard');
 
 test('evaluate allows everything when authority is none or elvanto', () => {
@@ -14,7 +15,7 @@ test('evaluate allows everything when authority is none or elvanto', () => {
 test('blocks creating regulars under planning_center', () => {
   const result = evaluate({ active: 'planning_center', operation: 'create-regular' });
   assert.equal(result.status, 403);
-  assert.equal(result.body.code, 'PCO_MODE_LOCKED');
+  assert.equal(result.body.code, PEOPLE_SOURCE_LOCKED);
 });
 
 test('blocks promoting an unlinked person', () => {
@@ -24,7 +25,7 @@ test('blocks promoting an unlinked person', () => {
     person: { peopleType: 'local_visitor', isLinked: false },
   });
   assert.equal(result.status, 403);
-  assert.equal(result.body.code, 'PCO_MODE_LOCKED');
+  assert.equal(result.body.code, PEOPLE_SOURCE_LOCKED);
 });
 
 test('allows promotion of a linked person (the sync decides)', () => {
@@ -45,7 +46,7 @@ test('blocks restoring a linked person with list guidance', () => {
     person: { peopleType: 'regular', isLinked: true },
   });
   assert.equal(result.status, 403);
-  assert.equal(result.body.code, 'PCO_MODE_LOCKED');
+  assert.equal(result.body.code, PEOPLE_SOURCE_LOCKED);
   assert.ok(result.body.error.includes('add them to a list in Planning Center'));
 });
 

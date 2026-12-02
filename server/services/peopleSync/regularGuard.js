@@ -1,7 +1,7 @@
 // Blocks hand-made regulars while Planning Center owns people. Applies
 // regardless of the people-editing-locked toggle: under PCO, the only way to
 // be a regular is to be on a Planning Center list.
-const PCO_MODE_LOCKED = 'PCO_MODE_LOCKED';
+const { lockedResponse } = require('./authority');
 const VISITOR_TYPES = new Set(['local_visitor', 'traveller_visitor']);
 
 const CREATE_MESSAGE =
@@ -16,7 +16,7 @@ const RESTORE_REGULAR_MESSAGE =
 function blocked(operation, error) {
   return {
     status: 403,
-    body: { error, code: PCO_MODE_LOCKED, provider: 'planning_center', action: operation },
+    body: { ...lockedResponse('planning_center', operation), error },
   };
 }
 
@@ -82,4 +82,4 @@ async function checkPeopleTypeChange(churchId, individualIds, newType) {
   return null;
 }
 
-module.exports = { PCO_MODE_LOCKED, evaluate, check, describePeople, checkPeopleTypeChange };
+module.exports = { evaluate, check, describePeople, checkPeopleTypeChange };

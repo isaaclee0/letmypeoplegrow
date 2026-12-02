@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const Database = require('../../config/database');
 const { withTestChurchDb } = require('../../test-helpers/testChurchDb');
 const {
+  PEOPLE_SOURCE_LOCKED,
   beginAuthoritySwitch,
   commitAuthoritySwitch,
   updatePeopleSyncPolicy,
@@ -42,7 +43,7 @@ test('adding regulars from the attendance page is blocked under PCO even when ed
     await activatePco(churchId);
     const blocked = await regularGuard.check(churchId, 'create-regular');
     assert.equal(blocked.status, 403);
-    assert.equal(blocked.body.code, 'PCO_MODE_LOCKED');
+    assert.equal(blocked.body.code, PEOPLE_SOURCE_LOCKED);
   });
 });
 
