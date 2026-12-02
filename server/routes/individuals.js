@@ -43,6 +43,7 @@ async function addPeopleAuthorityMetadata(churchId, individuals) {
     }
     return {
       ...individual,
+      ...(active === 'planning_center' && individual.peopleType === null ? { peopleType: 'regular' } : {}),
       externalLinks,
       managedBy: active !== 'none' && externalLinks[active] ? active : null,
     };
@@ -798,12 +799,17 @@ router.post('/', requireRole(['admin', 'coordinator']), auditLog('CREATE_INDIVID
     const [{ active }, { peopleEditingLocked }] = await Promise.all([
       getAuthority(req.user.church_id), getPeopleSyncPolicy(req.user.church_id),
     ]);
-    if (active !== 'none' && peopleEditingLocked) {
+    if (newPeopleType === 'regular') {
+      const blocked = regularGuard.evaluate({ active, operation: 'create-regular' });
+      if (blocked) return res.status(blocked.status).json(blocked.body);
+    }
+    if (active !== 'none' && active !== 'planning_center' && peopleEditingLocked) {
       return res.status(403).json(lockedResponse(active, 'create'));
     }
-    if (newPeopleType === 'regular') {
-      const blocked = await regularGuard.check(req.user.church_id, 'create-regular');
-      if (blocked) return res.status(blocked.status).json(blocked.body);
+
+    if (active === 'planning_center' && peopleEditingLocked && familyId) {
+      const isFamilyLocked = await getFamilyMembershipAuthorityLock(req.user.church_id, [familyId], active);
+      if (isFamilyLocked(familyId)) return res.status(403).json(lockedResponse(active, 'move-family-member'));
     }
 
     const result = await Database.query(`
@@ -873,6 +879,9 @@ router.put('/:id', requireRole(['admin', 'coordinator']), auditLog('UPDATE_INDIV
       normalizeFamilyId(familyId) !== normalizeFamilyId(oldFamilyId);
 
     const lock = await getPersonAuthorityLock(req.user.church_id, [Number(id)]);
+    if (lock.active === 'planning_center' && currentIndividual[0].people_type === null) {
+      currentIndividual[0].people_type = 'regular';
+    }
     if (lock.isLocked(id) && hasManagedPersonChanges(currentIndividual[0], req.body)) {
       return res.status(403).json(lockedResponse(lock.active, 'update'));
     }
@@ -1093,19 +1102,18 @@ router.post('/:id/restore', requireRole(['admin', 'coordinator']), auditLog('RES
     const { id } = req.params;
 
     const lock = await getPersonAuthorityLock(req.user.church_id, [Number(id)]);
-    if (lock.isLocked(id)) {
-      return res.status(403).json(lockedResponse(lock.active, 'restore'));
-    }
-
     const restoreAs = ['local_visitor', 'traveller_visitor'].includes(req.body?.restoreAs)
       ? req.body.restoreAs
       : null;
-    const [person] = await regularGuard.describePeople(req.user.church_id, [Number(id)]);
-    if (person) {
-      const blocked = await regularGuard.check(req.user.church_id, 'restore', person, { restoreAs });
+    if (lock.active === 'planning_center') {
+      const [person] = await regularGuard.describePeople(req.user.church_id, [Number(id)]);
+      const blocked = regularGuard.evaluate({ active: lock.active, operation: 'restore', person, restoreAs });
       if (blocked) return res.status(blocked.status).json(blocked.body);
     }
 
+    if (lock.isLocked(id)) {
+      return res.status(403).json(lockedResponse(lock.active, 'restore'));
+    }
     const result = restoreAs
       ? await Database.query(`
           UPDATE individuals

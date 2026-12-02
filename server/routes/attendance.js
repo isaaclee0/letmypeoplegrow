@@ -1472,7 +1472,8 @@ router.get('/:gatheringTypeId/:date/full', disableCache, requireGatheringAccess,
       regularRosterDeferred: !!gathering.regular_roster_deferred,
       hasAssignedRegulars: !!gathering.has_regulars,
       hasRecordedAttendance: sessions[0]?.session_status === 'held' || !!sessions[0]?.has_records,
-      rosterManagedBy: gathering.people_editing_locked && gathering.authority_provider !== 'none'
+      rosterManagedBy: gathering.authority_provider === 'planning_center' ||
+        (gathering.people_editing_locked && gathering.authority_provider !== 'none')
         ? gathering.authority_provider : null,
       excludedFromStats: sessions.length > 0 ? (sessions[0].excluded_from_stats === 1) : false,
       showBackgroundCheckStatus,

@@ -27,7 +27,8 @@ function positiveInteger(value, label) {
 
 function validateDestructiveSelections(plan, selections, claimedIndividualIds = new Set()) {
   const plannedArchiveIds = new Set(asArray(plan.archive).map((action) => action.individualId));
-  const unmatchedLocalIds = new Set(asArray(plan.unmatchedLocalRegulars).map((action) => action.individualId));
+  const unmatchedLocalIds = new Set([...asArray(plan.unmatchedLocalRegulars), ...asArray(plan.conditionalNotFoundRegulars)]
+    .map((action) => action.individualId));
   const renameById = new Map(asArray(plan.renameFamily).map((action) => [action.id, action]));
 
   const acceptedArchiveIndividualIds = new Set();

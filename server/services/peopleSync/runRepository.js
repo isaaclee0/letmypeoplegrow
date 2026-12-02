@@ -1,4 +1,5 @@
 const Database = require('../../config/database');
+const { batchResultSummary } = require('./batchRepository');
 
 const PROVIDERS = new Set(['planning_center', 'elvanto']);
 const TRIGGERS = new Set(['onboarding', 'manual', 'run_now', 'scheduled', 'authority_switch', 'full_reconciliation', 'people_import', 'setup_review']);
@@ -6,7 +7,7 @@ const FETCH_MODES = new Set(['full', 'incremental']);
 const FINISHED_STATUSES = new Set(['review_required', 'applied', 'cancelled']);
 const COUNT_KEYS = new Set([
   'linkPeople', 'linkFamilies', 'addPeople', 'addFamilies', 'updateManagedFields', 'promoteToRegular',
-  'demoteToLocalVisitor', 'archive', 'reactivate', 'moveFamily', 'renameFamily', 'addToGathering',
+  'demoteToLocalVisitor', 'archive', 'reactivate', 'pendingArchives', 'pendingReactivations', 'moveFamily', 'renameFamily', 'addToGathering',
   'removeFromGathering', 'ambiguousPeople', 'familyConflicts', 'unmatchedLocalRegulars', 'skipped',
   'familyNamesUpdated', 'householdChoices', 'gatheringAssigned', 'gatheringRemoved',
   'backgroundCheckSynced', 'backgroundCheckSyncFailed',
@@ -215,7 +216,7 @@ async function startRun(input) {
 }
 
 async function finishRun(input) {
-  const allowed = new Set(['churchId', 'provider', 'runId', 'status', 'counts', 'externalWatermark', 'sourceProvenance']);
+  const allowed = new Set(['churchId', 'provider', 'runId', 'status', 'counts', 'externalWatermark', 'sourceProvenance', 'appliedCounts']);
   assertAllowlistedInput(input, allowed, 'Run finish');
   const { churchId, provider, runId, status, counts, externalWatermark = null, sourceProvenance = null } = input;
   assertProvider(provider);
@@ -226,12 +227,22 @@ async function finishRun(input) {
   const safeSourceProvenance = sanitiseSourceProvenance(sourceProvenance, provider, {
     operationKind: run.trigger,
   });
-  const result = await Database.queryForChurch(churchId, `UPDATE people_sync_runs SET status = ?, counts = ?, external_watermark = ?, source_provenance = ?,
-      error_code = NULL, error_message = NULL, completed_at = datetime('now')
-      WHERE id = ? AND church_id = ? AND provider = ? AND status = 'running'`,
-  [status, JSON.stringify(safeCounts), safeWatermark,
-    safeSourceProvenance === null ? null : JSON.stringify(safeSourceProvenance), runId, churchId, provider]);
-  if (result.affectedRows !== 1) throw new Error('Only running runs can be finalized');
+  await Database.transactionForChurch(churchId, async conn => {
+    const result = await conn.query(`UPDATE people_sync_runs SET status = ?, counts = ?, external_watermark = ?, source_provenance = ?,
+        error_code = NULL, error_message = NULL, completed_at = datetime('now')
+        WHERE id = ? AND church_id = ? AND provider = ? AND status = 'running'`,
+    [status, JSON.stringify(safeCounts), safeWatermark,
+      safeSourceProvenance === null ? null : JSON.stringify(safeSourceProvenance), runId, churchId, provider]);
+    if (result.affectedRows !== 1) throw new Error('Only running runs can be finalized');
+    if (input.appliedCounts && provider === 'planning_center' && run.trigger !== 'scheduled') {
+      const summary = batchResultSummary(provider, status, input.appliedCounts);
+      for (const source of safeSourceProvenance || []) {
+        await conn.query(`UPDATE people_sync_batches SET last_sync_result = ?, last_sync_at = datetime('now')
+          WHERE id = ? AND provider = ? AND church_id = ? AND source_external_id = ?`,
+        [summary, source.batchId, provider, churchId, source.sourceExternalId]);
+      }
+    }
+  });
   return toRun(await getRunForChurch(runId, churchId, provider));
 }
 

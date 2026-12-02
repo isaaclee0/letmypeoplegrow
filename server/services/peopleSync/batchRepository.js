@@ -328,6 +328,9 @@ async function promoteSourceDraftWithConnection(conn, {
     error.code = 'SYNC_SOURCE_DRAFT_STALE';
     throw error;
   }
+  if (provider === 'planning_center') {
+    await write('UPDATE people_sync_settings SET pending_list_removal_review = NULL WHERE church_id = ?', [churchId]);
+  }
   return toBatch(await readOne(`SELECT * FROM people_sync_batches
     WHERE id = ? AND church_id = ? AND provider = ?`, [batchId, churchId, provider]));
 }
@@ -424,7 +427,7 @@ async function deleteBatch(churchId, provider, batchId) {
 }
 
 async function recordActiveSourceHealthWithConnection(conn, {
-  churchId, provider, batchId, expectedSource, sourceName, sourceStatus, checkedAt, errorCode,
+  churchId, provider, batchId, expectedSource, sourceName, sourceStatus, checkedAt, errorCode, readToken,
 }) {
   assertProvider(provider);
   if (!expectedSource || !expectedSource.kind || !expectedSource.externalId ||
@@ -456,9 +459,11 @@ async function recordActiveSourceHealthWithConnection(conn, {
           ELSE name
         END,
         source_name = ?, source_status = ?, source_status_checked_at = ?, source_status_error_code = ?
-    WHERE id = ? AND church_id = ? AND provider = ? AND source_kind = ? AND source_external_id = ?`, [
+    WHERE id = ? AND church_id = ? AND provider = ? AND source_kind = ? AND source_external_id = ?
+      ${readToken !== undefined ? 'AND membership_read_token = ?' : ''}`, [
     nextSourceName, nextSourceName, sourceStatus, checkedAt, errorCode,
     batchId, churchId, provider, expectedSource.kind, expectedSource.externalId,
+    ...(readToken !== undefined ? [readToken] : []),
   ]);
   if ((result.affectedRows ?? result.changes) !== 1) {
     return { updated: false, priorSourceStatus: null, batchName: null, sourceName: null };
@@ -471,7 +476,19 @@ async function recordActiveSourceHealthWithConnection(conn, {
   };
 }
 
-async function recordBatchResult({ churchId, provider, batchId, trigger, fetchMode, complete, status, externalWatermark }) {
+const DISPLAY_COUNT_KEYS = ['addPeople', 'updateManagedFields', 'linkPeople', 'archive', 'reactivate',
+  'addFamilies', 'linkFamilies', 'gatheringAssigned', 'gatheringRemoved', 'pendingArchives'];
+
+function batchResultSummary(provider, status, counts) {
+  if (provider !== 'planning_center' || !counts) return status;
+  const applied = {};
+  for (const key of DISPLAY_COUNT_KEYS) {
+    if (Number.isSafeInteger(counts[key]) && counts[key] >= 0) applied[key] = counts[key];
+  }
+  return JSON.stringify({ status, counts: applied });
+}
+
+async function recordBatchResult({ churchId, provider, batchId, trigger, fetchMode, complete, status, externalWatermark, counts }) {
   assertProvider(provider);
   if (!RUN_STATUSES.has(status)) throw new Error('Invalid batch result status');
   const shouldAdvanceWatermark = complete === true && typeof externalWatermark === 'string' &&
@@ -481,12 +498,13 @@ async function recordBatchResult({ churchId, provider, batchId, trigger, fetchMo
       last_external_watermark = CASE WHEN ? THEN ? ELSE last_external_watermark END,
       updated_at = datetime('now')
     WHERE id = ? AND church_id = ? AND provider = ?`, [
-    status, shouldAdvanceWatermark ? 1 : 0, externalWatermark, batchId, churchId, provider,
+    batchResultSummary(provider, status, counts), shouldAdvanceWatermark ? 1 : 0, externalWatermark, batchId, churchId, provider,
   ]);
   return result.affectedRows > 0 ? getBatch(churchId, provider, batchId) : null;
 }
 
 module.exports = {
+  batchResultSummary,
   listBatches, listEnabledBatches, getBatch, createBatch, updateBatch, deleteBatch, recordBatchResult,
   saveSourceDraft, discardSourceDraft, promoteSourceDraftWithConnection, promoteSourceDraftsWithConnection, recordActiveSourceHealthWithConnection,
   assertSourceExpectationsWithConnection, buildPlanAffectingBatchConfigurationExpectation,

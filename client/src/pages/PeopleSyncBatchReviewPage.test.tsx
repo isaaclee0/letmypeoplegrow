@@ -95,6 +95,7 @@ vi.mock('../services/api', () => ({
   integrationsAPI: {
     getPlanningCenterSyncBatches: vi.fn(),
     getPlanningCenterSyncPlan: vi.fn(),
+    startPlanningCenterSetupReview: vi.fn(),
     previewPlanningCenterSyncLinkCorrections: vi.fn(),
     previewPlanningCenterSyncHouseholdChoices: vi.fn(),
     applyPlanningCenterSync: vi.fn(),
@@ -383,6 +384,7 @@ function renderRoute(path: string, role = 'admin') {
     path: '/app',
     element: <Layout />,
     children: [
+      { path: 'settings/integrations/planning-center/setup-review', element: <PeopleSyncBatchReviewPage integrationWide setupReview /> },
       { path: 'settings/integrations/planning-center/review', element: <RoleProtectedRoute allowedRoles={['admin']}><PeopleSyncBatchReviewPage integrationWide /></RoleProtectedRoute> },
       {
         path: 'settings/integrations/:provider/batches/:batchId/review',
@@ -439,6 +441,86 @@ describe('PeopleSyncBatchReviewPage', () => {
       .mockResolvedValue({ data: { success: true, ...correctionPreview(30, 'elvanto-preview') } } as never);
     vi.mocked(elvantoSyncAPI.applyBatch)
       .mockResolvedValue({ data: { success: true, runId: 7, status: 'applied', applied: {}, summary: {} } } as never);
+  });
+
+  it('uses the setup review and requires signed unmatched decisions after a suggested match is rejected', async () => {
+    const signed = reviewFor();
+    signed.plan.reviewTrigger = 'setup_review';
+    vi.mocked(peopleSyncAPI.getSettings).mockResolvedValueOnce({ data: { success: true,
+      settings: { authorityProvider: 'planning_center', authoritativeRulesConfirmed: false, unlinkedActiveRegulars: 2 },
+    } } as never);
+    signed.plan.unmatchedLocalRegulars = [{ id: 'off-list', group: 'in_pco_off_list', individualId: 8, externalPersonId: 'outside' }];
+    signed.plan.conditionalNotFoundRegulars = [{ id: 'suggestion', group: 'not_in_pco', individualId: 7, externalPersonId: null, pendingExternalIds: ['ext-auto'] }];
+    vi.mocked(integrationsAPI.startPlanningCenterSetupReview).mockResolvedValueOnce({ data: { success: true, ...signed } } as never);
+    renderRoute('/app/settings/integrations/planning-center/setup-review');
+    const step = await screen.findByRole('region', { name: 'Unmatched regulars' });
+    expect(step).toHaveTextContent('1 unmatched regular in this review');
+    expect(within(step).getByRole('radio', { name: 'Archive' })).toBeChecked();
+    expect(within(step).queryByText('Alex Smith')).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Remove matching decision for Alex Smith' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Reject this match' }));
+    expect(within(step).getByText('Alex Smith')).toBeVisible();
+    const apply = screen.getByRole('button', { name: /Apply / });
+    expect(apply).toBeDisabled();
+    await user.click(within(within(step).getByRole('group', { name: 'Alex Smith' })).getByLabelText('Keep as visitor'));
+    await user.click(apply);
+    await waitFor(() => expect(integrationsAPI.applyPlanningCenterSync).toHaveBeenCalledWith({
+      reviewToken: signed.reviewToken, reviewTrigger: 'setup_review', selections: expect.objectContaining({
+        notFoundDecisions: { '7': { action: 'keep_visitor' }, '8': { action: 'archive' } },
+      }),
+    }));
+    expect(integrationsAPI.getPlanningCenterSyncPlan).not.toHaveBeenCalled();
+  });
+
+  it('keeps the setup operation on correction previews and confirms an empty not-found step', async () => {
+    const signed = reviewFor({ established: true });
+    signed.plan.reviewTrigger = 'setup_review';
+    const corrected = correctionPreview(30, 'corrected-setup');
+    corrected.plan.reviewTrigger = 'setup_review';
+    vi.mocked(integrationsAPI.startPlanningCenterSetupReview).mockResolvedValueOnce({ data: { success: true, ...signed } } as never);
+    vi.mocked(integrationsAPI.previewPlanningCenterSyncLinkCorrections).mockResolvedValueOnce({ data: { success: true, ...corrected } } as never);
+    renderRoute('/app/settings/integrations/planning-center/setup-review');
+    await screen.findByText(/0 unmatched regulars in this review/);
+    const user = await beginEstablishedCorrection('Replacement Local');
+    await waitFor(() => expect(integrationsAPI.previewPlanningCenterSyncLinkCorrections).toHaveBeenCalledWith(expect.objectContaining({
+      baseReviewToken: signed.reviewToken, reviewTrigger: 'setup_review',
+    })));
+    await user.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(integrationsAPI.applyPlanningCenterSync).toHaveBeenCalledWith(expect.objectContaining({
+      reviewToken: 'corrected-setup', reviewTrigger: 'setup_review',
+    })));
+  });
+
+  it('sends the setup trigger for household previews and applies their signed choices', async () => {
+    const signed = householdReview();
+    signed.plan.reviewTrigger = 'setup_review';
+    vi.mocked(integrationsAPI.startPlanningCenterSetupReview).mockResolvedValueOnce({ data: { success: true, ...signed } } as never);
+    vi.mocked(integrationsAPI.previewPlanningCenterSyncHouseholdChoices).mockImplementationOnce(async (body) => {
+      const preview = householdReview({ token: 'setup-family', edits: body.householdChoices });
+      preview.plan.reviewTrigger = 'setup_review';
+      return { data: { success: true, ...preview } } as never;
+    });
+    renderRoute('/app/settings/integrations/planning-center/setup-review');
+    const user = userEvent.setup();
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Household for everyone on this card' }), 'existing:20');
+    await user.click(screen.getByRole('button', { name: 'Preview household choices' }));
+    expect(integrationsAPI.previewPlanningCenterSyncHouseholdChoices).toHaveBeenCalledWith(expect.objectContaining({
+      baseReviewToken: signed.reviewToken, reviewTrigger: 'setup_review',
+    }));
+    await user.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(integrationsAPI.applyPlanningCenterSync).toHaveBeenCalledWith(expect.objectContaining({
+      reviewToken: 'setup-family', reviewTrigger: 'setup_review',
+    })));
+  });
+
+  it('shows automatic off-list archives in lifecycle outcomes without an archive choice', async () => {
+    const signed = outsideSourceReview({ linkRequired: false });
+    signed.plan.archive[0].automatic = true;
+    vi.mocked(integrationsAPI.getPlanningCenterSyncPlan).mockResolvedValueOnce({ data: { success: true, ...signed } } as never);
+    renderRoute('/app/settings/integrations/planning-center/review');
+    expect(await screen.findByText(/Archive Taylor Reed.*On none of your enabled Planning Center lists/)).toBeVisible();
+    expect(screen.queryByRole('checkbox', { name: /Archive.*Taylor/ })).toBeNull();
   });
 
   it.each(['', '?layout=decisions'])('passes gathering names to the combined review filter in layout %s', async (layout) => {

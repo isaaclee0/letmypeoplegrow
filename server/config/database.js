@@ -353,7 +353,12 @@ function ensureProviderNeutralSyncSchema(db) {
   }
 
   const batchColumns = db.prepare('PRAGMA table_info(people_sync_batches)').all();
+  if (!settingsColumns.some((column) => column.name === 'pending_list_removal_review')) {
+    db.exec('ALTER TABLE people_sync_settings ADD COLUMN pending_list_removal_review TEXT');
+  }
   const missingBatchColumns = [
+    ['membership_source_revision', 'INTEGER'],
+    ['membership_read_token', 'TEXT'],
     ['filter_revision', 'INTEGER NOT NULL DEFAULT 1'],
     ['draft_filter_schema_version', 'INTEGER'],
     ['draft_filter_config', 'TEXT'],
@@ -991,14 +996,14 @@ class Database {
     return Database._runTransaction(db, callback, churchId);
   }
 
-  static async transactionForChurch(churchId, callback) {
+  static async transactionForChurch(churchId, callback, { immediate = false } = {}) {
     const db = Database.getChurchDb(churchId);
     return Database.setChurchContext(churchId, () =>
-      Database._runTransaction(db, callback, churchId)
+      Database._runTransaction(db, callback, churchId, immediate)
     );
   }
 
-  static async _runTransaction(db, callback, churchId) {
+  static async _runTransaction(db, callback, churchId, immediate = false) {
     const lock = churchId ? getChurchTxLock(churchId) : null;
 
     const run = async () => {
@@ -1010,7 +1015,7 @@ class Database {
         rollback: () => {}
       };
 
-      db.exec('BEGIN');
+      db.exec(immediate ? 'BEGIN IMMEDIATE' : 'BEGIN');
       try {
         const result = await callback(conn);
         db.exec('COMMIT');

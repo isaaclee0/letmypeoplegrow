@@ -1,5 +1,5 @@
 import { personDisplayName } from './PersonIdentitySummary';
-import { buildSyncSelections, type SyncSelectionState } from './syncSelections';
+import { buildSyncSelections, initialNotFoundDecisions, type SyncSelectionState } from './syncSelections';
 import type {
   EstablishedLinkCorrection,
   IdentityDecision,
@@ -265,13 +265,21 @@ export function mergeSelectionsForPreview(previous: SyncSelectionState, nextRevi
   const permittedArchiveIds = new Set([
     // A compound identity+archive proposal must be reaccepted after a new signed preview.
     ...nextReview.plan.archive.filter((action) => action.reason !== 'outside_all_sync_sources').map((action) => action.individualId),
-    ...nextReview.plan.unmatchedLocalRegulars.map((action) => action.individualId),
     ...nextReview.plan.ambiguousPeople.flatMap((action) => action.candidateIndividualIds),
   ]);
+  const notFoundDecisions = initialNotFoundDecisions(nextReview);
+  for (const row of [...nextReview.plan.unmatchedLocalRegulars, ...(nextReview.plan.conditionalNotFoundRegulars || [])]) {
+    permittedArchiveIds.delete(row.individualId);
+    const previousDecision = previous.notFoundDecisions?.[row.individualId];
+    if (notFoundDecisions && previousDecision && (row.group === 'not_in_pco' || previousDecision.action !== 'link')) {
+      notFoundDecisions[row.individualId] = previousDecision;
+    }
+  }
   const permittedRenameIds = new Set(nextReview.plan.renameFamily.map((action) => action.id));
   return {
     ...previous,
     identityDecisions,
+    notFoundDecisions,
     linkCorrections: signedCorrections(context.linkCorrections),
     acceptedArchiveIds: new Set([...previous.acceptedArchiveIds].filter((id) => permittedArchiveIds.has(id) && !outsideArchiveIds.has(id))),
     acceptedFamilyRenameIds: new Set([...previous.acceptedFamilyRenameIds].filter((id) => permittedRenameIds.has(id))),

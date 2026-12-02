@@ -6,6 +6,7 @@ const { requireRole } = require('../../middleware/auth');
 const { ensureChurchIsolation } = require('../../middleware/churchIsolation');
 const orchestrator = require('../../services/peopleSync/orchestrator');
 const authority = require('../../services/peopleSync/authority');
+const { linkPerson, ManualLinkError } = require('../../services/peopleSync/manualLink');
 const { createReviewJobs } = require('../../services/planningCenter/reviewJobs');
 const { DEFAULT_ROUTE_TIMEOUT_MS, RouteTimeoutError, withTimeout } = require('./routeTimeout');
 
@@ -18,6 +19,7 @@ const defaultDeps = {
   previewHouseholdChoices: orchestrator.previewHouseholdChoices,
   applyReviewed: orchestrator.applyReviewed,
   getAuthority: authority.getAuthority,
+  linkPerson,
 };
 
 function isPlainObject(value) {
@@ -55,7 +57,7 @@ function respondWithError(res, error, label) {
   if (error instanceof RouteTimeoutError) {
     return res.status(503).json({ error: 'Planning Center sync timed out. Please try again.', code: error.code });
   }
-  if (error instanceof orchestrator.OrchestratorError) {
+  if (error instanceof orchestrator.OrchestratorError || error instanceof ManualLinkError) {
     return res.status(error.status).json({ error: error.message, code: error.code });
   }
   logger.error(`${label}: ${error.message}`);
@@ -68,6 +70,18 @@ function createPlanningCenterPeopleSyncRouter(overrides = {}) {
   const jobs = createReviewJobs();
   router.use(requireRole(['admin']));
   router.use(ensureChurchIsolation);
+
+  router.post('/links', async (req, res) => {
+    try {
+      return res.json(await deps.linkPerson(req.user.church_id, {
+        individualId: req.body?.individualId,
+        externalPersonId: req.body?.externalPersonId,
+        actorUserId: req.user.id,
+      }));
+    } catch (error) {
+      return respondWithError(res, error, 'planning-center manual link');
+    }
+  });
 
   function pending(res, jobId) {
     return res.status(202).set('Retry-After', '4').json({ jobId });

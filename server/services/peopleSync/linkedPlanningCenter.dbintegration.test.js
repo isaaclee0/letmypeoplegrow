@@ -53,7 +53,10 @@ async function fixture(churchId) {
   const scheduled = (overrides = {}) => orchestrator.runUnattended(input, { ...deps, ...overrides });
   const review = () => orchestrator.buildReview({ ...input, trigger: 'manual' }, deps);
   const apply = (reviewToken, overrides = {}) => orchestrator.applyReviewed({ ...input, trigger: 'manual', reviewToken, selections }, { ...deps, ...overrides });
-  return { query, directory, person, lists, families, adapter, scheduled, review, apply, notifications, linkedRequests };
+  const allReview = () => orchestrator.buildReview({ churchId, provider, batchId: null, trigger: 'manual' }, deps);
+  const allApply = (reviewToken, decisions = selections, overrides = {}) => orchestrator.applyReviewed(
+    { churchId, provider, batchId: null, reviewToken, selections: decisions }, { ...deps, ...overrides });
+  return { allReview, allApply, query, directory, person, lists, families, adapter, scheduled, review, apply, notifications, linkedRequests };
 }
 
 for (const trigger of ['scheduled', 'reviewed']) {
@@ -186,6 +189,13 @@ test('unknown and multiple households remain visible to review while routine arc
   assert.equal(run.status,'review_required');
   assert.equal(f.notifications[0].familyConflicts,2);
   assert.equal(f.notifications[0].archive,0);
+  const [stored] = await f.query('SELECT status, counts FROM people_sync_runs WHERE church_id=? AND id=?', run.runId);
+  const counts = JSON.parse(stored.counts);
+  assert.equal(stored.status, 'review_required');
+  assert.equal(counts.familyConflicts, 2);
+  assert.equal(counts.archive, 1, 'the completed archive is recorded alongside the held household decisions');
+  assert.equal(counts.pendingArchives, 0);
+  assert.equal(counts.pendingReactivations, 0);
   assert.deepEqual(await f.query('SELECT family_id,is_active FROM individuals WHERE church_id=? ORDER BY id'),
     [{family_id:10,is_active:1},{family_id:20,is_active:1},{family_id:30,is_active:0}]);
 }));
@@ -542,3 +552,237 @@ for (const change of ['rename', 'create']) {
     assert.deepEqual((await f.query('SELECT family_name FROM families WHERE church_id=? ORDER BY id')).map(row => row.family_name), ['Local 10','Local 20','Local 30']);
   }));
 }
+
+async function confirmedLists(churchId) {
+  const f = await fixture(churchId);
+  await f.query("UPDATE people_sync_settings SET authoritative_rules_confirmed_at=datetime('now') WHERE church_id=?");
+  for (const [id, name] of [[1, 'one'], [2, 'two'], [3, 'three']]) {
+    await f.person(id, name, 'active', 10, ['household']);
+  }
+  f.lists.am = ['one'];
+  f.lists.pm = ['two', 'three'];
+  f.families.push({ id:'household', name:'Local 10', memberExternalIds:['one','two','three'], householdMemberExternalIds:['one','two','three'] });
+  await f.query("INSERT INTO external_family_links(church_id,provider,external_family_id,family_id,link_source) VALUES(?,'planning_center','household',10,'manual')");
+  await f.query("INSERT INTO users(church_id,id,email,role) VALUES(?,1,'lifecycle@example.test','admin')");
+  await f.query("INSERT INTO attendance_sessions(church_id,id,gathering_type_id,session_date,created_by) VALUES(?,1,2,'2026-11-22',1)");
+  await f.query("INSERT INTO attendance_records(church_id,session_id,individual_id,present) VALUES(?,1,3,1)");
+  return f;
+}
+
+for (const trigger of ['scheduled', 'reviewed']) {
+  test(trigger + ' considers every active list, archives and restores once, and records both changes without touching attendance', async () => withTestChurchDb(async churchId => {
+    const f = await confirmedLists(churchId);
+    const run = async () => trigger === 'scheduled' ? (await f.scheduled()).counts :
+      (await f.allApply((await f.allReview()).reviewToken)).applied;
+    for (const [id, name, state, type] of [[4,'local-active','active','local_visitor'],[5,'travel-active','active','traveller_visitor'],
+      [6,'local-terminal','archived','local_visitor'],[7,'travel-terminal','deceased','traveller_visitor']]) {
+      await f.person(id, name, state, null, null);
+      await Database.query('UPDATE individuals SET people_type=? WHERE church_id=? AND id=?', [type, churchId, id]);
+    }
+    await f.person(8, null, 'active', null, null);
+    // Imported rosters can store SQL NULL for a regular.
+    await f.query('UPDATE individuals SET people_type = NULL WHERE church_id = ? AND id = 3');
+    assert.equal((await run()).archive, 0);
+    f.lists.pm = ['two'];
+    assert.equal((await run()).archive, 1);
+    assert.equal((await run()).archive, 0);
+    f.lists.pm.push('three');
+    assert.equal((await run()).reactivate, 1);
+    assert.equal((await run()).reactivate, 0);
+    assert.deepEqual((await f.query('SELECT id FROM individuals WHERE church_id=? AND is_active=0')), []);
+    assert.deepEqual(await f.query('SELECT individual_id,present FROM attendance_records WHERE church_id=?'), [{ individual_id:3, present:1 }]);
+    const audit = await f.query("SELECT record_id,new_values FROM audit_log WHERE church_id=? AND action IN ('PEOPLE_SYNC_ARCHIVE','PEOPLE_SYNC_REACTIVATE') ORDER BY id");
+    assert.deepEqual(audit.map(r => [r.record_id, JSON.parse(r.new_values).reason]), [[3,'outside_all_sync_sources'],[3,'provider_reappearance']]);
+    assert.ok(audit.every(r => Number.isSafeInteger(JSON.parse(r.new_values).runId)));
+  }));
+}
+
+for (const [name, change] of [
+  ['became a visitor', f => f.query("UPDATE individuals SET people_type='traveller_visitor' WHERE church_id=? AND id=3")],
+  ['lost their link', f => f.query("DELETE FROM external_person_links WHERE church_id=? AND individual_id=3")],
+  ['paused sync', f => f.query("UPDATE people_sync_settings SET sync_enabled=0 WHERE church_id=?")],
+  ['cleared confirmation', f => f.query("UPDATE people_sync_settings SET authoritative_rules_confirmed_at=NULL WHERE church_id=?")],
+  ['a later read found the person on a list', f => f.query(
+    "INSERT INTO people_sync_source_members(church_id,provider,batch_id,external_person_id,recorded_at) VALUES(?,'planning_center',2,'three',datetime('now'))")],
+  ['unhealthy source', f => f.query("UPDATE people_sync_batches SET source_status='error' WHERE church_id=? AND id=2")],
+]) {
+  test('a transaction refuses planned automatic absence after ' + name, async () => withTestChurchDb(async churchId => {
+    const f = await confirmedLists(churchId);
+    f.lists.pm = ['two'];
+    await assert.rejects(() => f.scheduled({ applyPeopleSyncPlan: async args => {
+      await change(f);
+      return applyPeopleSyncPlan(args);
+    } }), { code:'SYNC_PLAN_STALE' });
+    assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=3'), [{is_active:1}]);
+    assert.deepEqual(await f.query("SELECT id FROM audit_log WHERE church_id=? AND action='PEOPLE_SYNC_ARCHIVE'"), []);
+  }));
+}
+
+test('an overlapping review that finds a regular on another list prevents an older scheduled archive', async () => withTestChurchDb(async churchId => {
+  const f = await confirmedLists(churchId);
+  f.lists.pm = ['two'];
+  const fetch = f.adapter.fetchSourceSnapshot;
+  let reviewed = false;
+  f.adapter.fetchSourceSnapshot = async input => {
+    if (!reviewed && input.sourceExternalId === 'pm') {
+      reviewed = true;
+      f.lists.am = ['one', 'three'];
+      await f.allReview();
+    }
+    return fetch(input);
+  };
+  await assert.rejects(() => f.scheduled(), { code: 'SYNC_PLAN_STALE' });
+  assert.equal(reviewed, true);
+  assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=3'), [{ is_active: 1 }]);
+  assert.deepEqual(await f.query("SELECT id FROM audit_log WHERE church_id=? AND action='PEOPLE_SYNC_ARCHIVE'"), []);
+}));
+
+for (const olderFails of [true, false]) {
+  test(`the latest overlapping list read owns its health and notification when the ${olderFails ? 'older' : 'newer'} read fails`, async () => withTestChurchDb(async churchId => {
+    const f = await confirmedLists(churchId);
+    const fetch = f.adapter.fetchSourceSnapshot;
+    const missing = () => Object.assign(new Error('missing list'), { code: 'SYNC_SOURCE_UNAVAILABLE' });
+    let amReads = 0;
+    f.adapter.fetchSourceSnapshot = async input => {
+      if (input.sourceExternalId !== 'am') return fetch(input);
+      if (++amReads === 1) {
+        if (olderFails) {
+          await f.allReview();
+          throw missing();
+        }
+        await assert.rejects(() => f.allReview(), { code: 'SYNC_SOURCE_UNAVAILABLE' });
+      } else if (!olderFails) {
+        throw missing();
+      }
+      return fetch(input);
+    };
+    if (olderFails) await assert.rejects(() => f.scheduled(), { code: 'SYNC_SOURCE_UNAVAILABLE' });
+    else await f.scheduled();
+    assert.equal(amReads, 2);
+    const [batch] = await f.query('SELECT source_status FROM people_sync_batches WHERE church_id=? AND id=1');
+    assert.equal(batch.source_status, olderFails ? 'available' : 'missing');
+    const notifications = await f.query("SELECT id FROM notifications WHERE church_id=? AND title='Planning Center sync source missing'");
+    assert.equal(notifications.length, olderFails ? 0 : 1);
+  }));
+}
+
+test('a newer complete read that drops a regular prevents an older scheduled restoration', async () => withTestChurchDb(async churchId => {
+  const f = await confirmedLists(churchId);
+  await f.query('UPDATE individuals SET is_active=0 WHERE church_id=? AND id=3');
+  await assert.rejects(() => f.scheduled({ applyPeopleSyncPlan: async args => {
+    f.lists.pm = ['two'];
+    await f.allReview();
+    return applyPeopleSyncPlan(args);
+  } }), { code: 'SYNC_PLAN_STALE' });
+  assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=3'), [{ is_active: 0 }]);
+  assert.deepEqual(await f.query("SELECT id FROM audit_log WHERE church_id=? AND action='PEOPLE_SYNC_REACTIVATE'"), []);
+}));
+
+for (const trigger of ['scheduled', 'reviewed']) {
+  for (const failure of ['missing', 'partial', 'failed']) {
+    test(trigger + ' ' + failure + ' source preserves roster and notifies once per transition', async () => withTestChurchDb(async churchId => {
+      const f = await confirmedLists(churchId);
+      const healthy = f.adapter.fetchSourceSnapshot;
+      f.lists.pm = ['two'];
+      f.adapter.fetchSourceSnapshot = async input => {
+        if (input.sourceExternalId === 'am') return healthy(input);
+        if (failure === 'partial') return { ...(await healthy(input)), complete: false };
+        if (failure === 'missing') throw Object.assign(new Error('source unavailable'), {code:'SYNC_SOURCE_UNAVAILABLE'});
+        throw new Error('source failed');
+      };
+      const run = () => trigger === 'scheduled' ? f.scheduled() : f.allReview();
+      await assert.rejects(run);
+      await assert.rejects(run);
+      assert.deepEqual(await f.query('SELECT id FROM individuals WHERE church_id=? AND is_active=0'), []);
+      assert.equal((await f.query('SELECT id FROM notifications WHERE church_id=?')).length, 1);
+      const [health] = await f.query('SELECT source_status FROM people_sync_batches WHERE church_id=? AND id=2');
+      assert.equal(health.source_status, failure === 'missing' ? 'missing' : 'error');
+      f.adapter.fetchSourceSnapshot = healthy;
+      const result = trigger === 'scheduled' ? (await f.scheduled()).counts : (await f.allApply((await f.allReview()).reviewToken)).applied;
+      assert.equal(result.archive, 1);
+    }));
+  }
+}
+
+test('complete empty list results hold established archives; leaving them recurs and a healthy read clears the hold', async () => withTestChurchDb(async churchId => {
+  const f = await confirmedLists(churchId);
+  f.lists.pm = [];
+  const run = await f.scheduled();
+  assert.equal(run.status, 'review_required');
+  assert.equal(run.counts.archive, 0);
+  const held = await f.allReview();
+  assert.deepEqual(held.plan.archive.map(a => [a.individualId, a.archiveHoldReason]), [[3, 'unhealthy_source'], [2, 'unhealthy_source']]);
+  assert.equal((await f.allApply(held.reviewToken)).applied.archive, 0);
+  assert.equal((await f.scheduled()).counts.archive, 0);
+  f.lists.pm = ['two'];
+  const fresh = await f.allReview();
+  assert.deepEqual(fresh.plan.archive.map(a => [a.individualId, a.automatic]), [[3, true]]);
+  assert.equal((await f.allApply(fresh.reviewToken)).applied.archive, 1);
+}));
+
+test('both archive threshold checks count SQL NULL regulars among active linked people', async () => withTestChurchDb(async churchId => {
+  const f = await confirmedLists(churchId);
+  // Six off-list regulars out of sixty is exactly the permitted ten percent.
+  for (let id = 4; id <= 60; id++) {
+    const externalId = 'person-' + id;
+    await f.person(id, externalId, 'active', null, null);
+    if (id <= 54) f.lists.am.push(externalId);
+  }
+  await f.query('UPDATE individuals SET people_type = NULL WHERE church_id = ? AND id BETWEEN 4 AND 54');
+  const run = await f.scheduled();
+  assert.equal(run.counts.archive, 6);
+  const archived = await f.query('SELECT id FROM individuals WHERE church_id = ? AND is_active = 0 ORDER BY id');
+  assert.deepEqual(archived.map(person => person.id), [55,56,57,58,59,60]);
+}));
+
+test('mass archive approval applies only selected off-list regulars and allows the others to recur', async () => withTestChurchDb(async churchId => {
+  const f = await confirmedLists(churchId);
+  for (let id = 4; id < 10; id++) {
+    await f.person(id, 'off-' + id, 'active', null, null);
+  }
+  const run = await f.scheduled();
+  assert.equal(run.counts.archive, 0);
+  assert.equal(run.counts.pendingArchives, 6);
+  const held = await f.allReview();
+  const [preview] = await f.query('SELECT counts FROM people_sync_runs WHERE church_id=? AND id=?', held.runId);
+  assert.equal(JSON.parse(preview.counts).archive, 0);
+  assert.equal(JSON.parse(preview.counts).pendingArchives, 6);
+  assert.equal(held.plan.archive.length, 6);
+  assert.ok(held.plan.archive.every(a => a.archiveHoldReason === 'mass_archive' && !a.automatic));
+  assert.equal((await f.allApply(held.reviewToken)).applied.archive, 0);
+  const next = await f.allReview();
+  const accepted = await f.allApply(next.reviewToken, { ...selections, acceptArchiveIndividualIds: [4,5] });
+  assert.equal(accepted.applied.archive, 2);
+  assert.equal(accepted.applied.pendingArchives, 4);
+  assert.equal(accepted.status, 'review_required');
+  assert.deepEqual((await f.query('SELECT id FROM individuals WHERE church_id=? AND is_active=0 ORDER BY id')).map(p => p.id), [4,5]);
+  const later = await f.allReview();
+  assert.deepEqual(later.plan.archive.map(a => a.individualId), [6,7,8,9]);
+}));
+
+test('a later unlink leaves setup confirmed and creates no nightly review item while other linked regulars still sync', async () => withTestChurchDb(async churchId => {
+  const f = await confirmedLists(churchId);
+  for (const id of [2,3]) {
+    await f.query('INSERT INTO attendance_records(church_id,session_id,individual_id,present) VALUES(?,1,?,1) ON CONFLICT DO NOTHING', id);
+  }
+  f.lists.am = ['one'];
+  f.lists.pm = ['one'];
+  await f.query("DELETE FROM external_person_links WHERE church_id=? AND individual_id=2");
+  await f.query("UPDATE individuals SET planning_center_id=NULL WHERE church_id=? AND id=2");
+  // Household changes are independent held review items. Remove household
+  // relationships from this fixture so the assertion isolates the unlink.
+  for (const person of f.directory.values()) {
+    person.householdIds = [];
+    person.familyId = null;
+  }
+  f.families.length = 0;
+  const run = await f.scheduled();
+  assert.equal(run.counts.archive, 1);
+  assert.equal(run.counts.unmatchedLocalRegulars, 0);
+  assert.equal(run.status, 'applied');
+  assert.deepEqual(f.notifications, []);
+  assert.deepEqual((await f.query('SELECT id FROM individuals WHERE church_id=? AND is_active=0')).map(r => r.id), [3]);
+  const [settings] = await f.query('SELECT authoritative_rules_confirmed_at FROM people_sync_settings WHERE church_id=?');
+  assert.ok(settings.authoritative_rules_confirmed_at);
+  assert.equal((await f.query('SELECT id FROM attendance_records WHERE church_id=?')).length, 2);
+}));

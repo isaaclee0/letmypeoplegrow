@@ -132,6 +132,67 @@ afterEach(() => {
 });
 
 describe('PeoplePage external source filter', () => {
+  it('confirms an off-list link, displays the named conflict, and lets the admin choose a different person', async () => {
+    const user = userEvent.setup();
+    const result = { externalPersonId: 'a', firstName: 'Pat', lastName: 'Same', status: 'active' as const, isChild: false,
+      householdNames: [], linkedIndividualId: null, linkedIndividualName: null, onEnabledList: false };
+    vi.spyOn(integrationsAPI, 'searchPlanningCenterDirectory').mockResolvedValue({ data: {
+      results: [result, { ...result, lastName: 'Second', externalPersonId: 'b', onEnabledList: true }], fetchedAt: null,
+    } } as never);
+    const link = vi.spyOn(integrationsAPI, 'linkPlanningCenterPerson')
+      .mockRejectedValueOnce({ response: { data: { error: 'That Planning Center person is already linked to Pat Other.' } } })
+      .mockResolvedValueOnce({ data: { linked: true } } as never);
+    renderPeoplePage({ authorityProvider: 'planning_center', people: [person(7)] });
+    await user.click(await screen.findByText('Person 7'));
+    await user.click(screen.getByRole('button', { name: /Link to Planning Center person/ }));
+    const dialog = within(screen.getByRole('dialog', { name: 'Link Person 7 to Planning Center' }));
+    expect(dialog.getByRole('button', { name: 'Link person' })).toBeDisabled();
+    await user.type(dialog.getByRole('searchbox'), 'Pat');
+    await user.click(await dialog.findByRole('button', { name: /Pat Same/ }));
+    expect(dialog.getByText(/archived at the next sync/)).toBeVisible();
+    await user.click(dialog.getByRole('button', { name: 'Link person' }));
+    expect(await dialog.findByRole('alert')).toHaveTextContent('already linked to Pat Other');
+    expect(link).toHaveBeenCalledWith(7, 'a');
+    await user.click(dialog.getByRole('button', { name: /Pat Second/ }));
+    expect(dialog.queryByText(/archived at the next sync/)).toBeNull();
+    await user.click(dialog.getByRole('button', { name: 'Link person' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(link).toHaveBeenCalledWith(7, 'b');
+    expect(individualsAPI.getAll).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['admin', 'planning_center', { planningCenterId: 'legacy' }],
+    ['admin', 'planning_center', { externalLinks: { planning_center: 'linked' } }],
+    ['coordinator', 'planning_center', {}],
+    ['admin', 'none', {}],
+    ['admin', 'elvanto', {}],
+  ] as const)('hides manual linking for an ineligible selection (%s, %s, %o)', async (role, authorityProvider, overrides) => {
+    const user = userEvent.setup();
+    renderPeoplePage({ authorityProvider, role, people: [person(3, overrides)] });
+    await user.click(await screen.findByText('Person 3'));
+    expect(screen.getByTitle('Edit Selected')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Link to Planning Center person/ })).toBeNull();
+  });
+
+  it('explains that a linked off-list visitor stays a visitor', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(integrationsAPI, 'searchPlanningCenterDirectory').mockResolvedValue({ data: { fetchedAt: null,
+      results: [{ externalPersonId: 'e', firstName: 'Guest', lastName: 'Two', status: 'active', isChild: false,
+        householdNames: [], linkedIndividualId: null, linkedIndividualName: null, onEnabledList: false }],
+    } } as never);
+    renderPeoplePage({ authorityProvider: 'planning_center', people: [person(2, {
+      peopleType: 'traveller_visitor', lastAttendanceDate: new Date().toISOString(),
+    })] });
+    await user.click(await screen.findByText('Person 2'));
+    await user.click(screen.getByRole('button', { name: /Link to Planning Center person/ }));
+    const dialog = within(screen.getByRole('dialog'));
+    await user.type(dialog.getByRole('searchbox'), 'Guest');
+    await user.click(await dialog.findByRole('button', { name: /Guest Two/ }));
+    expect(dialog.getByText(/stay a visitor/)).toBeVisible();
+    expect(dialog.queryByText(/archived at the next sync/)).toBeNull();
+  });
+
   it('offers admin duplicate correction for a linked selection while retaining ordinary edit locks', async () => {
     const user = userEvent.setup();
     renderPeoplePage({

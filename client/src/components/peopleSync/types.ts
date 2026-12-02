@@ -185,6 +185,13 @@ export interface PeopleSyncSettings {
   elvantoAlignPeopleType: boolean;
   fullReconciliationFrequency: 'daily' | 'weekly' | 'monthly';
   fullReconciliationDay: number;
+  // Set once a Planning Center turn-on or setup review has decided every
+  // regular not found in Planning Center. Absent from older servers, so
+  // only an explicit false means "setup not finished".
+  authoritativeRulesConfirmed?: boolean;
+  // Active regulars with no link to the active source (null when none is
+  // active). The setup review narrows this to its not-found rows.
+  unlinkedActiveRegulars?: number | null;
 }
 
 // Mirrors peopleSync.js's SETTINGS_ALLOWED_KEYS strict allow-list exactly.
@@ -309,6 +316,7 @@ export interface ArchiveAction {
   externalPersonId: string;
   individualId: number;
   reason: string;
+  archiveHoldReason?: 'mass_archive' | 'unhealthy_source' | 'sync_paused';
   // Present for a signed outside_all_sync_sources compound proposal.
   // Acceptance links this exact pair when needed and archives only in LMPG.
   linkRequired?: boolean;
@@ -431,6 +439,13 @@ export interface UnmatchedLocalRegularAction {
   group: 'in_pco_off_list' | 'not_in_pco';
   externalPersonId: string | null;
 }
+
+// One decision per not-found row, keyed by individualId in
+// selections.notFoundDecisions. `link` is only valid for not_in_pco rows.
+export type NotFoundDecision =
+  | { action: 'link'; externalPersonId: string }
+  | { action: 'archive' }
+  | { action: 'keep_visitor' };
 
 // Different producers attach different optional fields; see plan.js's
 // `plan.skipped.push(...)` call sites.
@@ -618,7 +633,11 @@ export interface PeopleSyncPlan {
   ambiguousPeople: AmbiguousPersonAction[];
   familyConflicts: FamilyConflictAction[];
   unmatchedLocalRegulars: UnmatchedLocalRegularAction[];
+  conditionalNotFoundRegulars?: Array<UnmatchedLocalRegularAction & { pendingExternalIds: string[] }>;
   skipped: SkippedAction[];
+  // Signed: present only on a standalone Planning Center setup review, whose
+  // previews and apply must send reviewTrigger: 'setup_review'.
+  reviewTrigger?: 'setup_review';
   // Present only when something was kept; not an action bucket.
   keptReconciliations?: KeptReconciliation[];
   householdChoices?: HouseholdChoicesPlan;
@@ -641,6 +660,7 @@ export interface PeopleSyncPlan {
 export type PeopleSyncBucketName = Exclude<
   keyof PeopleSyncPlan,
   'provider' | 'authoritative' | 'snapshot' | 'people' | 'reviewContext' | 'keptReconciliations' | 'householdChoices' | 'sourceContext'
+  | 'reviewTrigger' | 'conditionalNotFoundRegulars'
 >;
 
 // server/services/peopleSync/plan.js's summarizePlan(): bucket name -> count.
@@ -769,6 +789,10 @@ export interface PeopleSyncSelections {
   decisionContractVersion?: 2;
   identityDecisions?: Record<string, IdentityDecision>;
   linkCorrections?: Record<string, EstablishedLinkCorrection>;
+  // individualId -> decision for every plan.unmatchedLocalRegulars row, sent
+  // only by a Planning Center turn-on or setup review. A row this review
+  // links through an identity decision must have no entry here.
+  notFoundDecisions?: Record<string, NotFoundDecision>;
   // Compatibility-only legacy fields. Do not use them when submitting v2.
   // externalPersonId -> chosen individualId, for entries in
   // plan.ambiguousPeople the reviewer resolved manually.
@@ -779,8 +803,9 @@ export interface PeopleSyncSelections {
   // change), for reviewRequired linkPeople suggestions from visitor/archived
   // matches.
   visitorChoices?: Record<string, 'promote' | 'keep'>;
-  // individualIds (drawn from unmatchedLocalRegulars or an ambiguousPeople
-  // candidate list) the reviewer chose to archive outright.
+  // individualIds (drawn from an ambiguousPeople candidate list) the
+  // reviewer chose to archive outright. Not-found rows are archived only
+  // through notFoundDecisions.
   acceptArchiveIndividualIds?: number[];
   // renameFamily plan-ACTION ids (e.g. 'renameFamily:9', built by plan.js's
   // actionId() helper) the reviewer accepted -- NOT family IDs. See
@@ -815,7 +840,7 @@ export interface PeopleSyncRun {
   // finished run's counts can also legitimately be a subset of the full key
   // set if a caller ever passes a partial counts object, so this is a
   // Partial rather than a fully-required record.
-  counts: Partial<PeopleSyncApplyCounts>;
+  counts: Partial<PeopleSyncApplyCounts> & { pendingArchives?: number; pendingReactivations?: number };
   reviewNotificationFingerprint: string | null;
   errorCode: string | null;
   // Always re-derived server-side from errorCode by

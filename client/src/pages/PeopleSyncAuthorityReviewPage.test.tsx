@@ -134,12 +134,30 @@ describe('PeopleSyncAuthorityReviewPage', () => {
     });
   });
 
-  it('starts first sync without an extra confirmation', async () => {
+  it('requires one explicit confirmation when the first Planning Center list has no unmatched regulars', async () => {
     renderRoute('/app/settings/integrations/planning-center/authority-review?reason=first-batch', { strict: true });
+    expect(await screen.findByText(/People on none of your lists will be archived automatically/)).toBeVisible();
+    expect(peopleSyncAPI.applyAuthority).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
     await waitFor(() => expect(`${window.location.pathname}${window.location.search}`).toBe('/app/settings?tab=integrations&integration=planning-center'));
     expect(peopleSyncAPI.applyAuthority).toHaveBeenCalledTimes(1);
     expect(peopleSyncAPI.previewAuthority).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button', { name: 'Review and enable source of truth' })).not.toBeInTheDocument();
+  });
+
+  it('requires a decision for an unmatched regular on turn-on', async () => {
+    vi.mocked(peopleSyncAPI.previewAuthority).mockResolvedValueOnce({ data: { success: true, ...review,
+      plan: { ...plan, unmatchedLocalRegulars: [{ id: 'row-11', individualId: 11, group: 'not_in_pco', externalPersonId: null }],
+        people: { external: {}, local: { '11': { firstName: 'Pat', lastName: 'Brown', family: { state: 'none' } } } } },
+    } } as never);
+    renderRoute('/app/settings/integrations/planning-center/authority-review?reason=first-batch');
+    expect(await screen.findByText('Pat Brown')).toBeVisible();
+    const apply = screen.getByRole('button', { name: /Apply / });
+    expect(apply).toBeDisabled();
+    fireEvent.click(screen.getByLabelText('Keep as visitor'));
+    fireEvent.click(apply);
+    await waitFor(() => expect(peopleSyncAPI.applyAuthority).toHaveBeenCalledWith('planning_center', review.reviewToken,
+      expect.objectContaining({ notFoundDecisions: { '11': { action: 'keep_visitor' } } })));
   });
 
   it('registers the admin-only route inside the existing app shell', async () => {
@@ -233,11 +251,11 @@ describe('PeopleSyncAuthorityReviewPage', () => {
     vi.mocked(peopleSyncAPI.getSettings).mockRejectedValueOnce(new Error('Status unavailable'));
     renderRoute('/app/settings/integrations/planning-center/authority-review');
     fireEvent.click(await screen.findByRole('button', { name: 'Review and enable source of truth' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Apply 0 selected changes' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/applied, but its status could not be refreshed: Status unavailable/i);
     expect(window.location.pathname).toContain('/authority-review');
-    expect(screen.queryByRole('button', { name: 'Apply 0 selected changes' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument();
 
     vi.mocked(peopleSyncAPI.getSettings).mockResolvedValue({
       data: { success: true, settings: { authorityProvider: 'planning_center' } as never },

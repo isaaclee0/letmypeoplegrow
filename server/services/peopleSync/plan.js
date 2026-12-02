@@ -264,7 +264,8 @@ function addLifecycleAndManagedActions(context) {
       continue;
     }
 
-    if (canManage && isActive(localPerson) && isTerminalState(state)) {
+    if (canManage && isActive(localPerson) && isTerminalState(state) &&
+        (input.provider !== 'planning_center' || localPerson.peopleType === 'regular')) {
       plan.archive.push({
         id: actionId('archive', externalPersonId, individualId), externalPersonId, individualId,
         reason: `provider_state_${state}`, ...(established ? { automatic: true } : {}),
@@ -272,13 +273,22 @@ function addLifecycleAndManagedActions(context) {
       continue;
     }
 
-    // Linked people outside all configured sources retain their local lifecycle
-    // and people type while their provider-managed details stay current.
+    if (input.provider === 'planning_center' && canManage && input.completeActiveListUnion &&
+        input.settings?.authoritativeRulesConfirmed && established && !included &&
+        externalPerson.state === 'active' && localPerson.peopleType === 'regular' && isActive(localPerson)) {
+      plan.archive.push({
+        id: actionId('archive', externalPersonId, individualId), externalPersonId, individualId,
+        reason: 'outside_all_sync_sources', linkRequired: false, automatic: true,
+      });
+    }
+
+    // A supplementary linked-person read can update details, but only list
+    // membership can reactivate someone or promote them to regular.
     if ((!included && !(established && state === 'active')) || isTerminalState(state)) continue;
     if (included && canManage && !isActive(localPerson)) {
       plan.reactivate.push({
         id: actionId('reactivate', externalPersonId, individualId), externalPersonId, individualId,
-        reason: 'provider_reappearance',
+        reason: 'provider_reappearance', ...(established ? { automatic: true } : {}),
       });
     }
 
@@ -289,7 +299,7 @@ function addLifecycleAndManagedActions(context) {
       });
     }
 
-    if (!included || !alignPeopleType) continue;
+    if (!included || (!alignPeopleType && input.provider !== 'planning_center')) continue;
     const desired = desiredPeopleType(externalPerson, qualifyingBatchesFor(externalPersonId, batches, eligibleByBatch));
     const current = peopleType(localPerson);
     if (desired === current || !canManage) continue;
@@ -564,8 +574,9 @@ function computePeopleSyncPlan(input = {}) {
   addUnmatchedActions(context);
   addFamilyActions(context);
   const familyPopulation = new Set(populationIds);
-  for (const id of input.automaticLinks?.keys() || []) {
-    if (externalById.get(id)?.state === 'active' && isActive(localById.get(input.automaticLinks.get(id)))) familyPopulation.add(id);
+  const archiving = new Set(plan.archive.map(action => action.externalPersonId));
+  for (const [id, individualId] of input.automaticLinks || []) {
+    if (!archiving.has(id) && externalById.get(id)?.state === 'active' && isActive(localById.get(individualId))) familyPopulation.add(id);
   }
   addReviewedFamilyActions({ ...context, populationIds: familyPopulation });
   addGatheringActions(context);

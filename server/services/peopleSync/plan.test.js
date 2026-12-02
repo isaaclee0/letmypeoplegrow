@@ -759,3 +759,25 @@ test('projects a sync plan into an additive import review without mutating the s
   assert.deepEqual(projected.updateManagedFields, []);
   assert.deepEqual(projected.addToGathering, []);
 });
+
+test('confirmed full-list absence archives only active regulars with an established link and explicit active PCO status', () => {
+  const established = new Map([['ext-1', 1]]);
+  const base = input({ provider: 'planning_center', activeAuthority: 'planning_center',
+    settings: { authoritativeRulesConfirmed: true }, completeActiveListUnion: true, automaticLinks: established,
+    batches: [batch({ eligibleExternalPersonIds: [] })] });
+  assert.deepEqual(computePeopleSyncPlan(base).archive.map(a => [a.individualId, a.reason, a.automatic]),
+    [[1, 'outside_all_sync_sources', true]]);
+  for (const changes of [{ settings: {} }, { completeActiveListUnion: false }, { automaticLinks: new Map() },
+    { externalPeople: [person({ state: null })] }, { localPeople: [local({ isActive: false })] },
+    { localPeople: [local({ peopleType: 'local_visitor' })] },
+    { matcher: matcher({ matches: [{ externalPersonId: 'ext-1', individualId: 1 }] }) }]) {
+    assert.deepEqual(computePeopleSyncPlan({ ...base, ...changes }).archive, []);
+  }
+  for (const state of ['archived', 'deceased']) {
+    for (const peopleType of ['local_visitor', 'traveller_visitor']) {
+      assert.deepEqual(computePeopleSyncPlan({ ...base, externalPeople: [person({ state })], localPeople: [local({ peopleType })] }).archive, []);
+    }
+  }
+  const returned = computePeopleSyncPlan({ ...base, batches: [batch()], localPeople: [local({ isActive: false })] });
+  assert.equal(returned.reactivate[0].reason, 'provider_reappearance');
+});

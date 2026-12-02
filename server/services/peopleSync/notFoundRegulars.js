@@ -22,17 +22,22 @@ const externalId = (value) => value == null || String(value).trim() === '' ? nul
 const asArray = (value) => Array.isArray(value) ? value : [];
 const isActive = (person) => person?.isActive === true || person?.isActive === 1;
 
-function pendingSuggestionIndividualIds(plan) {
-  const ids = new Set();
-  const add = (value) => { const id = localId(value); if (id !== null) ids.add(id); };
+function pendingSuggestionsByIndividual(plan) {
+  const suggestions = new Map();
+  function add(value, externalPersonId) {
+    const id = localId(value);
+    if (id === null) return;
+    if (!suggestions.has(id)) suggestions.set(id, new Set());
+    if (externalPersonId) suggestions.get(id).add(externalPersonId);
+  }
   // Every linkPeople row is an identity decision in an interactive review,
   // including name matches and visitor matches (reason 'visitorMatches').
-  for (const action of asArray(plan?.linkPeople)) add(action?.individualId);
+  for (const action of asArray(plan?.linkPeople)) add(action?.individualId, action?.externalPersonId);
   for (const action of asArray(plan?.ambiguousPeople)) {
-    for (const id of asArray(action?.candidateIndividualIds)) add(id);
-    for (const id of asArray(action?.staleLinkedIndividualIds)) add(id);
+    for (const id of asArray(action?.candidateIndividualIds)) add(id, action.externalPersonId);
+    for (const id of asArray(action?.staleLinkedIndividualIds)) add(id, action.externalPersonId);
   }
-  return ids;
+  return suggestions;
 }
 
 function classifyUnlinkedRegulars({
@@ -64,4 +69,4 @@ function classifyUnlinkedRegulars({
   return rows;
 }
 
-module.exports = { classifyUnlinkedRegulars, pendingSuggestionIndividualIds };
+module.exports = { classifyUnlinkedRegulars, pendingSuggestionsByIndividual };

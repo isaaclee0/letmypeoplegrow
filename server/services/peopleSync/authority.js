@@ -136,7 +136,7 @@ async function confirmAuthoritativeRules(churchId, conn = null) {
 async function clearAuthoritativeRules(churchId, conn = null) {
   const run = (c) => c.query(
     `UPDATE people_sync_settings
-        SET authoritative_rules_confirmed_at = NULL, updated_at = datetime('now')
+        SET authoritative_rules_confirmed_at = NULL, pending_list_removal_review = NULL, updated_at = datetime('now')
       WHERE church_id = ?`,
     [churchId]
   );
@@ -339,6 +339,7 @@ async function disableAuthority(churchId) {
          authority_provider = 'none',
          pending_authority_provider = NULL,
          authoritative_rules_confirmed_at = NULL,
+         pending_list_removal_review = NULL,
          updated_at = datetime('now')`,
       [churchId]
     );

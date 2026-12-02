@@ -27,6 +27,7 @@ const peopleSyncAuthority = require('../services/peopleSync/authority');
 const directoryStore = require('../services/planningCenter/directoryStore');
 const providerRegistry = require('../services/peopleSync/providerRegistry');
 const sourceMembers = require('../services/peopleSync/sourceMembers');
+const lastListRemoval = require('../services/peopleSync/lastListRemoval');
 
 const router = express.Router();
 
@@ -1100,6 +1101,7 @@ router.post('/planning-center/directory/refresh', async (req, res) => {
   }
   directoryRefreshesInFlight.add(churchId);
   try {
+    const generation = await connectionStore.getConnectionGeneration(churchId, 'planning_center');
     const adapter = providerRegistry.getProvider('planning_center');
     const snapshot = await adapter.fetchReconciliationSnapshot({ churchId });
     if (!snapshot || snapshot.complete !== true || !Array.isArray(snapshot.people)) {
@@ -1107,9 +1109,10 @@ router.post('/planning-center/directory/refresh', async (req, res) => {
     }
     const fetchedAt = typeof snapshot.fetchedAt === 'string' && snapshot.fetchedAt ? snapshot.fetchedAt : new Date().toISOString();
     const { people, householdNamesById } = directoryStore.directoryInputFromSnapshot(snapshot);
-    const { count } = await directoryStore.replaceDirectory(churchId, people, fetchedAt, householdNamesById);
+    const { count } = await directoryStore.replaceDirectory(churchId, people, fetchedAt, householdNamesById, generation);
     res.json({ count, fetchedAt });
   } catch (error) {
+    if (error.code === 'SYNC_PLAN_STALE') return res.status(409).json({ code: error.code, error: error.message });
     logger.error(`PCO directory refresh failed: ${error.message}`);
     res.status(500).json({ error: 'Failed to refresh the Planning Center directory.' });
   } finally {
@@ -1444,13 +1447,15 @@ function resolveGatheringAutoRemoveEnabled(body) {
 // List all saved sync batches for this church.
 router.get('/planning-center/sync-batches', async (req, res) => {
   try {
-    const [batches, authorityState] = await Promise.all([
+    const [batches, authorityState, pendingRemoval] = await Promise.all([
       pcoSync.listBatches(req.user.church_id),
       peopleSyncAuthority.getAuthority(req.user.church_id),
+      lastListRemoval.getReview(req.user.church_id),
     ]);
     res.json({
       success: true,
       batches: batches.map((batch) => withOperationalState(batch, authorityState.active)),
+      ...(pendingRemoval ? { pendingRemoval } : {}),
     });
   } catch (error) {
     logger.error('List PCO sync batches error:', error);
@@ -1534,6 +1539,19 @@ router.get('/planning-center/sync-batches/:id/removal-impact', async (req, res) 
   } catch (error) {
     logger.error('PCO sync batch removal impact error:', error);
     res.status(500).json({ error: 'Failed to count people on this list.' });
+  }
+});
+
+router.post('/planning-center/list-removal-review/apply', async (req, res) => {
+  try {
+    const result = await lastListRemoval.apply(req.user.church_id, {
+      reviewId: req.body?.reviewId, individualIds: req.body?.individualIds, userId: req.user.id,
+    });
+    res.json(result);
+  } catch (error) {
+    if ([400, 409].includes(error.status)) return res.status(error.status).json({ error: error.message });
+    logger.error('Apply last Planning Center list removal:', error);
+    res.status(500).json({ error: 'Failed to apply the reviewed archives.' });
   }
 });
 

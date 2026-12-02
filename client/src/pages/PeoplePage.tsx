@@ -15,6 +15,7 @@ import MergeModal from '../components/people/MergeModal';
 import NotesModal from '../components/people/NotesModal';
 import AttendanceHistoryModal from '../components/people/AttendanceHistoryModal';
 import PersonCard from '../components/people/PersonCard';
+import PlanningCenterLinkDialog from '../components/people/PlanningCenterLinkDialog';
 import { generateFamilyName } from '../utils/familyNameUtils';
 import { authorityLabel, canAddRegulars, isAuthorityLocked } from '../utils/authorityLock';
 import type { AuthorityProvider, ExternalLinks } from '../components/peopleSync/types';
@@ -38,6 +39,7 @@ import {
   PlusIcon,
   TrashIcon,
   PencilIcon,
+  LinkIcon,
   XMarkIcon,
   ArrowPathIcon,
   DocumentTextIcon,
@@ -196,6 +198,7 @@ const PeoplePage: React.FC = () => {
   const regularsAllowed = canAddRegulars(authorityProvider);
   const [peopleSyncEnabled, setPeopleSyncEnabled] = useState(true);
   const [providerNoticeAction, setProviderNoticeAction] = useState<'archive' | 'delete' | null>(null);
+  const [linkTarget, setLinkTarget] = useState<Person | null>(null);
   const [planningCenterTrackBackgroundChecks, setPlanningCenterTrackBackgroundChecks] = useState(false);
   const [medicalNotesIndicator, setMedicalNotesIndicator] = useState<{ icon: BadgeIconType; color: string } | null>(null);
   const showBackgroundCheckStatus = canSeeBackgroundCheckStatus && planningCenterTrackBackgroundChecks;
@@ -1454,6 +1457,7 @@ const PeoplePage: React.FC = () => {
   const selectedHasProviderLink = authorityProvider !== 'none' && selectedPeople.some(id =>
     Boolean(people.find(person => person.id === id)?.externalLinks?.[authorityProvider])
   );
+  const singleSelection = selectedPeople.length === 1 ? people.find(person => person.id === selectedPeople[0]) : null;
   const familyIsAuthorityLocked = (familyId: number | null | undefined) => {
     const family = families.find((candidate) => candidate.id === familyId);
     return family ? familyAuthorityPermissions(family, authorityProvider, peopleEditingLocked).locked : false;
@@ -2901,9 +2905,24 @@ const PeoplePage: React.FC = () => {
        {/* removed: showManageFamiliesModal UI */}
        
 
+       {linkTarget && (
+         <PlanningCenterLinkDialog person={linkTarget} onClose={() => setLinkTarget(null)} onLinked={() => {
+           setLinkTarget(null);
+           setSelectedPeople([]);
+           showSuccess('Person linked to Planning Center.');
+           void loadPeople();
+         }} />
+       )}
        {/* Floating Action Buttons */}
        {selectedPeople.length > 0 ? (
          <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 flex flex-col space-y-2 z-[9999]">
+           {isAdmin && authorityProvider === 'planning_center' && singleSelection &&
+              !singleSelection.planningCenterId && !singleSelection.externalLinks?.planning_center && (
+             <button type="button" onClick={() => setLinkTarget(singleSelection)}
+               className="ml-auto flex items-center gap-3 rounded-lg bg-white px-3 py-2 text-sm font-medium text-primary-700 shadow-lg hover:bg-gray-50 dark:bg-gray-800 dark:text-primary-300">
+               Link to Planning Center person… <LinkIcon aria-hidden="true" className="h-5 w-5" />
+             </button>
+           )}
            <div className="flex items-center justify-end space-x-3">
              <div className="bg-white dark:bg-gray-800 px-3 py-2 rounded-lg shadow-lg text-sm font-medium text-gray-700 dark:text-gray-300 whitespace-nowrap">
                 Edit Selected

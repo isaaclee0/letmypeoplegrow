@@ -18,11 +18,12 @@ vi.mock('../../services/api', () => ({
   integrationsAPI: {
     getPlanningCenterSyncBatches: vi.fn(), getPlanningCenterSyncStats: vi.fn(),
     getCheckinAvailability: vi.fn(), authorizePlanningCenter: vi.fn(),
-    disconnectPlanningCenter: vi.fn(), deletePlanningCenterSyncBatch: vi.fn(), getPlanningCenterBatchRemovalImpact: vi.fn(),
+    disconnectPlanningCenter: vi.fn(), deletePlanningCenterSyncBatch: vi.fn(), getPlanningCenterBatchRemovalImpact: vi.fn(), applyPlanningCenterRemoval: vi.fn(),
     getPlanningCenterBatchPlan: vi.fn(), previewPlanningCenterLinkCorrections: vi.fn(),
     applyPlanningCenterBatch: vi.fn(),
   },
   peopleSyncAPI: {
+    getRuns: vi.fn(),
     discardSourceDraft: vi.fn(), disableAuthority: vi.fn(), updateSettings: vi.fn(), previewAuthority: vi.fn(),
     cancelAuthorityPreview: vi.fn(), applyAuthority: vi.fn(),
   },
@@ -83,6 +84,7 @@ function renderPanel({
 describe('PlanningCenterIntegrationPanel source drafts', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(peopleSyncAPI.getRuns).mockResolvedValue({ data: { success: true, runs: [] } } as never);
     vi.mocked(integrationsAPI.getPlanningCenterSyncBatches).mockResolvedValue({ data: { batches: [batch] } });
     vi.mocked(integrationsAPI.getPlanningCenterSyncStats).mockResolvedValue({ data: { totalPeople: 0, syncedPeople: 0 } });
     vi.mocked(integrationsAPI.getCheckinAvailability).mockResolvedValue({ data: { available: false, hasImported: false, peopleLinked: true } });
@@ -90,6 +92,22 @@ describe('PlanningCenterIntegrationPanel source drafts', () => {
     vi.mocked(gatheringsAPI.getAll).mockResolvedValue({ data: { gatheringTypes: [] } });
     vi.mocked(settingsAPI.getMedicalBadgeAppearances).mockResolvedValue({ data: { appearances: [] } });
     vi.mocked(integrationsAPI.getPlanningCenterBatchPlan).mockReturnValue(new Promise(() => {}));
+  });
+
+  it.each([
+    [false, 2, 'Finish setup'], [false, 0, 'Finish setup'], [true, 1, 'Review them'], [true, 0, null],
+  ] as const)('shows the appropriate regulars review for confirmed=%s and unlinked=%s', async (confirmed, count, action) => {
+    renderPanel({ peopleSyncSettings: { ...settings, authorityProvider: 'planning_center', authoritativeRulesConfirmed: confirmed, unlinkedActiveRegulars: count } });
+    await screen.findByText('Members');
+    if (!action) {
+      expect(screen.queryByRole('region', { name: 'Planning Center regulars' })).toBeNull();
+      return;
+    }
+    const banner = screen.getByRole('region', { name: 'Planning Center regulars' });
+    expect(banner).toHaveTextContent(count === 1 ? "1 regular isn't linked" : `${count} regulars aren't linked`);
+    if (confirmed) expect(banner).toHaveTextContent("They won't be archived automatically until you decide.");
+    await userEvent.click(within(banner).getByRole('button', { name: action }));
+    expect(mockNavigate).toHaveBeenCalledWith('/app/settings/integrations/planning-center/setup-review');
   });
 
   it('shows one integration review action for multiple lists and keeps configuration separate', async () => {
@@ -361,7 +379,7 @@ describe('PlanningCenterIntegrationPanel source drafts', () => {
     vi.mocked(integrationsAPI.getPlanningCenterBatchRemovalImpact).mockResolvedValue({ data: { onlyOnThisList: 3 } } as any);
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
-    expect(await screen.findByText(/3 people are only on this list\. They'll be archived at the next sync\./)).toBeInTheDocument();
+    expect(await screen.findByText(/3 people are only on this list\./)).toBeInTheDocument();
     expect(integrationsAPI.deletePlanningCenterSyncBatch).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Delete list' }));
 
@@ -375,7 +393,7 @@ describe('PlanningCenterIntegrationPanel source drafts', () => {
     renderPanel();
     expect(await screen.findByText('Members')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
-    expect(await screen.findByText('People only on this list will be archived at the next sync.')).toBeInTheDocument();
+    expect(await screen.findByText('The number of people only on this list is unknown.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Delete list' }));
     await waitFor(() => expect(integrationsAPI.deletePlanningCenterSyncBatch).toHaveBeenCalledWith(12));
   });
@@ -426,6 +444,64 @@ describe('PlanningCenterIntegrationPanel source drafts', () => {
 
     expect(await screen.findByText('Members')).toBeInTheDocument();
     expect(screen.getByText(/2 people added · 1 person updated/)).toBeInTheDocument();
+  });
+
+  it('shows the applied totals and a previous plain-text result on the correct list cards', async () => {
+    vi.mocked(integrationsAPI.getPlanningCenterSyncBatches).mockResolvedValue({
+      data: { batches: [
+        { ...batch, lastSyncAt: '2026-12-02T00:00:00Z', lastSyncResult: {
+          status: 'review_required', counts: { archive: 3, reactivate: 1, pendingArchives: 6 } } },
+        { ...batch, id: 13, name: 'Youth', lastSyncAt: '2026-12-02T00:00:00Z', lastSyncResult: 'applied' },
+      ] },
+    } as never);
+    renderPanel();
+    expect(await screen.findByText(/Run total · 3 people archived · 1 person reactivated · 6 archives awaiting review/)).toBeInTheDocument();
+    expect(screen.getByText(/Last run .*applied\./)).toBeInTheDocument();
+  });
+
+  it('shows committed lifecycle changes when another decision in the run still requires review', async () => {
+    const common = { provider: 'planning_center', startedAt: '2026-12-03T02:34:00Z', status: 'review_required' };
+    const counts = { archive: 1, reactivate: 2, familyConflicts: 2 };
+    vi.mocked(peopleSyncAPI.getRuns).mockResolvedValue({ data: { runs: [
+      { ...common, id: 8, counts: { ...counts, pendingArchives: 0, pendingReactivations: 0 } },
+      { ...common, id: 7, counts },
+    ] } } as never);
+    renderPanel();
+    const history = within(screen.getByRole('region', { name: 'Recent Planning Center runs' }));
+    expect(await history.findByText('1 person archived · 2 people reactivated')).toBeVisible();
+    expect(history.getByText(/1 archive · 2 reactivations recorded.*older run/)).toBeVisible();
+    expect(history.queryByText(/awaiting review/)).toBeNull();
+  });
+
+  it('keeps final-list archives on hold until selected people are approved', async () => {
+    const startedAt = '2026-12-03T02:34:00Z';
+    const held = { id: 5, provider: 'planning_center', status: 'review_required', startedAt, counts: { archive: 0, pendingArchives: 1, pendingReactivations: 2 } };
+    const legacy = { ...held, id: 4, counts: { archive: 8 } };
+    const applied = { ...held, id: 6, status: 'applied', counts: { archive: 1, reactivate: 2 } };
+    vi.mocked(peopleSyncAPI.getRuns)
+      .mockResolvedValueOnce({ data: { runs: [held, legacy] } } as never)
+      .mockResolvedValue({ data: { runs: [applied, held, legacy] } } as never);
+    vi.mocked(integrationsAPI.getPlanningCenterSyncBatches).mockResolvedValue({
+      data: { batches: [], pendingRemoval: { id: 'r1', listName: 'Members', people: [{ individualId: 7, name: 'Jo Young' }] } },
+    } as never);
+    const apply = vi.spyOn(integrationsAPI, 'applyPlanningCenterRemoval').mockResolvedValue({ data: { archived: 1 } } as never);
+    renderPanel();
+    const history = within(screen.getByRole('region', { name: 'Recent Planning Center runs' }));
+    expect(await history.findByText('0 people archived · 1 archive awaiting review · 2 reactivations awaiting review')).toBeVisible();
+    expect(history.getByText(/8 archives recorded.*older run/)).toBeVisible();
+    expect(history.queryByText(/8 people archived/)).toBeNull();
+    expect(history.getAllByText('review required')).toHaveLength(2);
+    expect(history.getAllByRole('time')[0]).toHaveAttribute('datetime', startedAt);
+    expect(peopleSyncAPI.getRuns).toHaveBeenCalledWith(10, 'planning_center');
+    fireEvent.click(await screen.findByRole('button', { name: 'Review people' }));
+    expect(screen.getByRole('button', { name: 'Archive selected (0)' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Leave for now' }));
+    expect(apply).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Review people' }));
+    fireEvent.click(screen.getByLabelText('Jo Young'));
+    fireEvent.click(screen.getByRole('button', { name: 'Archive selected (1)' }));
+    await waitFor(() => expect(apply).toHaveBeenCalledWith('r1', [7]));
+    expect(await history.findByText('1 person archived · 2 people reactivated')).toBeVisible();
   });
 
   it('renders retired legacy batches as history and confirms deletion using the canonical batch id', async () => {

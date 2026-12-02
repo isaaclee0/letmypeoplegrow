@@ -30,7 +30,7 @@ const asSet = (value) => value instanceof Set ? value : new Set(asArray(value));
 
 function signedRows(plan) {
   const rows = new Map();
-  for (const row of asArray(plan?.unmatchedLocalRegulars)) {
+  for (const row of [...asArray(plan?.unmatchedLocalRegulars), ...asArray(plan?.conditionalNotFoundRegulars)]) {
     const individualId = row?.individualId;
     if (!Number.isSafeInteger(individualId) || individualId <= 0 || rows.has(individualId) ||
         !['in_pco_off_list', 'not_in_pco'].includes(row.group)) {

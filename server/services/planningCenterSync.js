@@ -373,7 +373,7 @@ function toLegacyPcoBatchDto(batch, priorSchedule = null) {
       ? priorSchedule.schedule_day
       : null,
     lastSyncAt: batch.lastSyncAt || null,
-    lastSyncResult: safeJsonParse(batch.lastSyncResult, null),
+    lastSyncResult: safeJsonParse(batch.lastSyncResult, batch.lastSyncResult || null),
     legacyProviderBatchId: batch.legacyProviderBatchId ?? null,
   };
 }
@@ -464,6 +464,9 @@ async function deleteBatch(churchId, batchId) {
     );
     const batch = current[0];
     if (!batch) return false;
+    await require('./peopleSync/lastListRemoval').captureWithConnection(conn, churchId, batch);
+    await conn.query('DELETE FROM people_sync_source_members WHERE church_id = ? AND provider = ? AND batch_id = ?',
+      [churchId, 'planning_center', batchId]);
     await conn.query(
       `DELETE FROM people_sync_batches
        WHERE id = ? AND church_id = ? AND provider = 'planning_center'`,

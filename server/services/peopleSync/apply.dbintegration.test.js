@@ -2379,6 +2379,23 @@ test('apply links, archives and converts to visitor per decision', async () => {
   });
 });
 
+test('an omitted unlinked SQL NULL regular prevents confirmation and rolls back setup decisions', async () => {
+  await withTestChurchDb(async churchId => {
+    const { ids, plan, selections } = await notFoundSetupPlan(churchId);
+    await Database.query('UPDATE individuals SET people_type = NULL WHERE church_id = ? AND id = ?', [churchId, ids.visitor]);
+    plan.unmatchedLocalRegulars = plan.unmatchedLocalRegulars.filter(row => row.individualId !== ids.visitor);
+    delete selections.notFoundDecisions[ids.visitor];
+    await assert.rejects(applyPeopleSyncPlan({
+      churchId, provider: 'planning_center', plan, selections,
+      reviewedApply: reviewedApply(churchId, 'planning_center', plan),
+      notFoundContext: { directoryExternalIds: new Set(['pco-lina']) },
+    }), { code: 'SYNC_PLAN_STALE', message: 'An active regular still needs a Planning Center decision. Refresh the review.' });
+    assert.equal(await rulesConfirmed(churchId), false);
+    assert.deepEqual(await individualState(churchId, ids.archive), [true, 'regular', null]);
+    assert.deepEqual(await individualState(churchId, ids.link), [true, 'regular', null]);
+  });
+});
+
 test('not-found decisions require a signed not-found review and a target in the stored directory', async () => {
   await withTestChurchDb(async (churchId) => {
     const unsigned = await notFoundSetupPlan(churchId, { reviewTrigger: null });

@@ -300,6 +300,60 @@ test('consolidateGatheringAssignments does not duplicate an existing row, and re
   });
 });
 
+for (const peopleEditingLocked of [true, false]) {
+  test(`PCO individual and family routes enforce regular and visitor rules with editing locked=${peopleEditingLocked}`, async () => {
+    await withRouteChurchDb(async churchId => {
+      await activateAuthority(churchId, 'planning_center');
+      await updatePeopleSyncPolicy(churchId, { peopleEditingLocked });
+      const familyId = await seedFamily(churchId, 'Legacy Family');
+      const regularId = await seedIndividual(churchId);
+      const linkedId = await seedIndividual(churchId);
+      await Database.query('UPDATE individuals SET people_type = NULL, family_id = ? WHERE church_id = ? AND id = ?', [familyId, churchId, regularId]);
+      await Database.query('UPDATE individuals SET people_type = NULL, is_active = 0 WHERE church_id = ? AND id = ?', [churchId, linkedId]);
+      await linkPerson(churchId, linkedId, 'planning_center', 'off-list');
+      const app = await startPeopleRouteApp(churchId);
+      const request = (method, path, body) => app.request(path, { method, body: JSON.stringify(body) });
+      try {
+        const people = await app.request('/api/individuals');
+        assert.equal(people.body.people.find(row => row.id === regularId).peopleType, 'regular');
+        const archived = await app.request('/api/individuals/archived');
+        assert.equal(archived.body.people.find(row => row.id === linkedId).peopleType, 'regular');
+        for (const peopleType of ['regular', undefined, 'unknown']) {
+          const denied = await request('POST', '/api/individuals', { firstName: 'New', lastName: 'Regular', peopleType });
+          assert.equal(denied.status, 403);
+          assert.match(denied.body.error, /list in Planning Center/);
+        }
+        for (const restoreAs of [undefined, 'local_visitor']) {
+          const denied = await request('POST', `/api/individuals/${linkedId}/restore`, { restoreAs });
+          assert.equal(denied.status, 403);
+          assert.match(denied.body.error, /add them to a list in Planning Center/);
+        }
+        const managedFamily = await seedFamily(churchId, 'Managed');
+        await linkFamily(churchId, managedFamily, 'planning_center', 'pco-household');
+        const visitorInManagedFamily = await request('POST', '/api/individuals', {
+          firstName: 'New', lastName: 'Member', familyId: managedFamily, peopleType: 'local_visitor',
+        });
+        assert.equal(visitorInManagedFamily.status, peopleEditingLocked ? 403 : 201);
+        const editRegular = await request('PUT', `/api/families/${familyId}`, { familyType: 'regular', familyName: 'Renamed' });
+        assert.equal(editRegular.status, 200);
+        for (const peopleType of ['local_visitor', 'traveller_visitor']) {
+          const created = await request('POST', '/api/individuals', { firstName: 'New', lastName: 'Visitor', peopleType, familyId });
+          assert.equal(created.status, 201);
+        }
+        const blocked = await request('PUT', `/api/families/${familyId}`, { familyType: 'regular', familyName: 'Blocked' });
+        assert.equal(blocked.status, 403);
+        assert.match(blocked.body.error, /list in Planning Center/);
+        const [family] = await Database.query('SELECT family_name FROM families WHERE church_id = ? AND id = ?', [churchId, familyId]);
+        assert.equal(family.family_name, 'Renamed');
+        const members = await Database.query('SELECT people_type FROM individuals WHERE church_id = ? AND family_id = ? ORDER BY id', [churchId, familyId]);
+        assert.deepEqual(members.map(person => person.people_type), ['regular', 'local_visitor', 'traveller_visitor']);
+      } finally {
+        await app.close();
+      }
+    });
+  });
+}
+
 test('Elvanto authority blocks regular creation but leaves visitor creation available', async () => {
   await withRouteChurchDb(async (churchId) => {
     await activateAuthority(churchId, 'elvanto');

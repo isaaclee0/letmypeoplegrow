@@ -6,6 +6,17 @@ const { replaceDirectory, searchDirectory, getDirectoryFetchedAt } = require('./
 
 const T1 = '2026-12-03T00:00:00.000Z';
 
+test('a directory read from a replaced Planning Center connection cannot overwrite the current directory', async () => {
+  await withTestChurchDb(async churchId => {
+    await Database.queryForChurch(churchId,
+      "INSERT INTO integration_connection_generations (church_id,provider,generation) VALUES (?,'planning_center',2)", [churchId]);
+    await replaceDirectory(churchId, [{ id: 'current', firstName: 'Jo' }], T1, undefined, 2);
+    await assert.rejects(() => replaceDirectory(churchId, [{ id: 'old', firstName: 'Jo' }], T1, undefined, 1),
+      { code: 'SYNC_PLAN_STALE' });
+    assert.deepEqual((await searchDirectory(churchId, 'Jo')).map(person => person.externalPersonId), ['current']);
+  });
+});
+
 test('replaceDirectory stores only allowed columns', async () => {
   await withTestChurchDb(async (churchId) => {
     const { count } = await replaceDirectory(churchId, [
@@ -48,10 +59,49 @@ test('searchDirectory matches "jo sm" against "John Smith" and marks linked peop
     const res = await searchDirectory(churchId, 'jo sm');
     assert.strictEqual(res.length, 1);
     assert.deepStrictEqual(res[0], { externalPersonId: '1', firstName: 'John', lastName: 'Smith', status: 'active',
-      isChild: false, householdNames: ['Smith Family'], linkedIndividualId: ind.insertId });
+      isChild: false, householdNames: ['Smith Family'], linkedIndividualId: ind.insertId,
+      linkedIndividualName: 'John Smith', onEnabledList: false });
     const byLast = await searchDirectory(churchId, 'JON');
     assert.deepStrictEqual(byLast.map(r => [r.externalPersonId, r.linkedIndividualId]), [['2', null]]);
     assert.deepStrictEqual(await searchDirectory(churchId, '%'), []);
+  });
+});
+
+test('search reports current complete-list evidence and recognises legacy links in this church only', async () => {
+  await withTestChurchDb(async (churchId) => {
+    const query = (sql, ...params) => Database.queryForChurch(churchId, sql, params);
+    await replaceDirectory(churchId, [
+      { id: 'yes', firstName: 'Jo', lastName: 'Member' },
+      { id: 'no', firstName: 'Jo', lastName: 'Other' },
+    ], T1);
+    const owner = await query(`INSERT INTO individuals (church_id,first_name,last_name,planning_center_id)
+      VALUES (?, 'Legacy', 'Owner', 'yes')`, churchId);
+    await query(`INSERT INTO individuals (church_id,first_name,last_name,planning_center_id)
+      VALUES ('different', 'Other', 'Church', 'no')`);
+    await query(`INSERT INTO people_sync_batches (church_id,provider,id,name,source_kind,source_external_id,source_status)
+      VALUES (?, 'planning_center', 11, 'Morning', 'planning_center_list', 'am', 'available'),
+             (?, 'planning_center', 12, 'Evening', 'planning_center_list', 'pm', 'available')`, churchId, churchId);
+    const search = () => searchDirectory(churchId, 'jo');
+    const flags = async () => (await search()).map(person => person.onEnabledList);
+    assert.deepEqual(await flags(), [null, null]);
+    await query('UPDATE people_sync_batches SET membership_source_revision = source_revision WHERE church_id = ? AND id = 11', churchId);
+    await query(`INSERT INTO people_sync_source_members (church_id,provider,batch_id,external_person_id,recorded_at)
+      VALUES (?, 'planning_center',11,'yes',?)`, churchId, T1);
+    assert.deepEqual(await flags(), [true, null]);
+    await query('UPDATE people_sync_batches SET membership_source_revision = source_revision WHERE church_id = ? AND id = 12', churchId);
+    await query(`INSERT INTO people_sync_batches (church_id,provider,id,name,legacy_provider_batch_id)
+      VALUES (?, 'planning_center', 13, 'Retired batch', 98)`, churchId);
+    assert.deepEqual(await flags(), [true, false]);
+    assert.deepEqual((await search()).map(p => [p.linkedIndividualId, p.linkedIndividualName]),
+      [[owner.insertId, 'Legacy Owner'], [null, null]]);
+    await query("UPDATE people_sync_batches SET source_status = 'missing' WHERE church_id = ? AND id = 12", churchId);
+    assert.deepEqual(await flags(), [true, null]);
+    await query('UPDATE people_sync_batches SET enabled = 0 WHERE church_id = ? AND id = 12', churchId);
+    await query('UPDATE people_sync_batches SET source_revision = source_revision + 1 WHERE church_id = ? AND id = 11', churchId);
+    assert.deepEqual(await flags(), [null, null], 'old membership cannot describe a replacement list');
+    await query(`UPDATE people_sync_batches SET membership_source_revision = source_revision,
+      draft_source_kind = 'planning_center_list', draft_source_external_id = 'new' WHERE church_id = ? AND id = 11`, churchId);
+    assert.deepEqual(await flags(), [null, null]);
   });
 });
 

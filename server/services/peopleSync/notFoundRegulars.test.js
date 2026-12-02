@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { classifyUnlinkedRegulars, pendingSuggestionIndividualIds } = require('./notFoundRegulars');
+const { classifyUnlinkedRegulars, pendingSuggestionsByIndividual } = require('./notFoundRegulars');
 
 function fixture() {
   return {
@@ -151,6 +151,6 @@ test('pending suggestions cover every identity suggestion, ambiguous candidate, 
       { externalPersonId: 'd', candidateIndividualIds: [], staleLinkedIndividualIds: [5] },
     ],
   };
-  assert.deepEqual([...pendingSuggestionIndividualIds(plan)].sort((a, b) => a - b), [1, 2, 3, 4, 5]);
-  assert.deepEqual([...pendingSuggestionIndividualIds({})], []);
+  assert.deepEqual([...pendingSuggestionsByIndividual(plan).keys()].sort((a, b) => a - b), [1, 2, 3, 4, 5]);
+  assert.deepEqual([...pendingSuggestionsByIndividual({})], []);
 });

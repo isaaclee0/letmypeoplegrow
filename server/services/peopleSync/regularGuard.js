@@ -68,10 +68,10 @@ async function describePeople(churchId, individualIds) {
 }
 
 // Mass type change: reject the whole request if any target would be blocked.
-async function checkPeopleTypeChange(churchId, individualIds, newType) {
+async function checkPeopleTypeChange(churchId, individualIds, newType, activeProvider) {
   if (newType !== 'regular') return null;
   const { getAuthority } = require('./authority');
-  const { active } = await getAuthority(churchId);
+  const active = activeProvider ?? (await getAuthority(churchId)).active;
   if (active !== 'planning_center') return null;
   const people = await describePeople(churchId, individualIds);
   for (const person of people) {

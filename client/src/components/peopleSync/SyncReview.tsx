@@ -7,6 +7,7 @@ import SyncPlanSections, { deriveSyncPlanView } from './SyncPlanSections';
 import ReconciliationDecisions, { reconciliationCounts } from './ReconciliationDecisions';
 import UnresolvedLinkWarnings, { unresolvedLinkedPeople } from './UnresolvedLinkWarnings';
 import { withoutCoveredHouseholdWarnings } from './HouseholdChoiceEditor';
+import NotFoundRegularsStep from './NotFoundRegularsStep';
 import OutsideSourceArchiveDecisions from './OutsideSourceArchiveDecisions';
 import GatheringReviewFilter, { filterGatheringReview, reviewGatherings, type ReviewGathering } from './GatheringReviewFilter';
 import {
@@ -17,6 +18,8 @@ import {
 import {
   buildSyncSelections,
   incompleteIdentityExternalIds,
+  initialNotFoundDecisions,
+  notFoundReviewState,
   initializeIdentityDecisions,
   type SyncSelectionState,
   type VisitorChoice,
@@ -225,6 +228,7 @@ function stateForReview(
     skippedExternalIds: new Set(),
     visitorChoices: {},
     acceptedArchiveIds: new Set(),
+    notFoundDecisions: initialNotFoundDecisions(review),
     acceptedFamilyRenameIds: new Set(),
     acceptedFamilyResolutionIds: new Set(),
     acceptedGatheringRemovalIds: new Set(),
@@ -543,6 +547,8 @@ function SafeSyncReview({
   };
 
   const { plan } = effectiveReview;
+  const setupReview = provider === 'planning_center' && (operationKind === 'authority_switch' || plan.reviewTrigger === 'setup_review');
+  const notFound = notFoundReviewState(plan, state);
   const directory = plan.people || { external: {}, local: {} };
   const declaresV2 = effectiveReview.decisionContractVersion === 2;
   const validV2Context = hasValidV2Context(effectiveReview);
@@ -642,14 +648,18 @@ function SafeSyncReview({
     || previewing
     || refreshOnlyError
     || unsafeReview
+    || (setupReview && (notFound.pending || notFound.undecided || notFound.conflict))
     || !correctionsReady
     || collisions.length > 0
     || (requiresConfirmation && !confirmedDestructiveChanges);
   const householdChoiceCount = Object.keys(plan.householdChoices?.edits || {}).length;
   const sourceChangeCount = plan.sourceContext?.promotions?.length || 0;
-  const selectedCount = selectedChangeCount(effectiveReview, state) + householdChoiceCount + sourceChangeCount;
+  const notFoundCount = setupReview ? Object.values(notFound.decisions).filter(Boolean).length : 0;
+  const selectedCount = notFoundCount + selectedChangeCount(effectiveReview, state) + householdChoiceCount + sourceChangeCount;
   const applyLabel = applying
     ? 'Applying…'
+    : setupReview && !notFound.rows.length && !notFound.pending
+      ? 'Confirm'
     : isPeopleImport
       ? 'Apply import'
     : automaticCount > 0
@@ -662,7 +672,7 @@ function SafeSyncReview({
     if (applyDisabled) return;
     setApplyError(null);
     try {
-      const selections = buildSyncSelections(state);
+      const selections = buildSyncSelections({ ...state, notFoundDecisions: setupReview ? notFound.decisions : undefined });
       if (operationKind === 'people_sync') {
         if (plan.householdChoices) selections.householdChoices = plan.householdChoices.edits;
         await (onApply as Extract<SyncReviewProps, { operationKind: 'people_sync' }>['onApply'])(
@@ -746,7 +756,7 @@ function SafeSyncReview({
     + planView.automaticFamilies.length
     + reconciliation.selectedFamilies;
   const gatheringCount = planView.addToGathering.length + planView.removeFromGathering.length;
-  const outsideSourceArchives = plan.archive.filter((action) => action.reason === 'outside_all_sync_sources');
+  const outsideSourceArchives = plan.archive.filter((action) => action.reason === 'outside_all_sync_sources' && !action.automatic);
   const destructiveCount = outsideSourceArchives.filter((action) => state.acceptedArchiveIds.has(action.individualId)).length + planView.archive.length
     + planView.removeFromGathering.length
     + planView.renameFamily.length;
@@ -804,7 +814,8 @@ function SafeSyncReview({
                 Source snapshot: {fetchedAt ? <time dateTime={fetchedAt}>{formatInstant(fetchedAt, { dateStyle: 'medium', timeStyle: 'short' }) || 'Unavailable'}</time> : 'Unavailable'}
               </p>
               {!isPeopleImport && <p className="mt-3 text-sm text-gray-600 dark:text-gray-300">
-                {provider === 'planning_center'
+                {setupReview ? 'Review the suggested matches, then choose what to do with each remaining unmatched regular.'
+                  : provider === 'planning_center'
                   ? 'Clear updates for linked people are included automatically. Review uncertain matches and household differences; anything left undecided stays unchanged.'
                   : 'Match people, review household differences, then tidy attendance lists. Choose what to apply; anything left undecided stays unchanged.'}
               </p>}
@@ -871,6 +882,13 @@ function SafeSyncReview({
             />
           </div>
         )}
+
+        {setupReview && !unsafeReview && <NotFoundRegularsStep rows={notFound.rows} decisions={notFound.decisions}
+          people={directory} reservedIds={notFound.reservedIds} pending={notFound.pending}
+          onChange={(id, decision) => setState((previous) => ({
+            ...previous, notFoundDecisions: { ...previous.notFoundDecisions, [id]: decision },
+          }))} />}
+        {setupReview && notFound.conflict && <p role="alert">The same Planning Center person is selected more than once. Change one of the links before applying.</p>}
 
         {!isPeopleImport && establishedLinksReadOnly && reviewContext && Object.keys(reviewContext.establishedLinks || {}).length > 0 && (
           <LegacySection title="Already linked (read-only)" count={Object.keys(reviewContext.establishedLinks || {}).length}>

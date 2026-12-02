@@ -245,6 +245,27 @@ test('Attendance skip is limited to a roster manager and the selected accessible
   });
 });
 
+test('attendance keeps the regular roster in Planning Center when People page editing is unlocked', async () => {
+  await withRouteChurchDb(async churchId => {
+    const admin = await seedAdmin(churchId, 'Roster');
+    const id = await seedGathering(churchId, admin);
+    const app = await startApp(churchId, admin);
+    try {
+      await Database.query("UPDATE people_sync_settings SET authority_provider = 'planning_center', people_editing_locked = 0 WHERE church_id = ?", [churchId]);
+      const prefix = `/attendance/${id}/2026-12-06`;
+      const full = await app.request(prefix + '/full');
+      assert.equal(full.status, 200);
+      assert.equal(full.body.rosterManagedBy, 'planning_center');
+      const blocked = await app.request(prefix + '/regulars', { method: 'POST', body: { people: [{ firstName: 'Local', lastName: 'Regular' }] } });
+      assert.equal(blocked.status, 403);
+      await Database.query("UPDATE people_sync_settings SET authority_provider = 'elvanto' WHERE church_id = ?", [churchId]);
+      assert.equal((await app.request(prefix + '/full')).body.rosterManagedBy, null);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 for (const role of ['admin', 'attendance_taker']) {
   test(`custom daily headcount schedules survive loading attendance and reloading gatherings for ${role}`, async () => {
     await withRouteChurchDb(async (churchId) => {

@@ -618,3 +618,14 @@ test('batch result recording remains scoped to source-owning provider batches', 
     assert.equal((await getBatch(churchId, 'elvanto', batch.id)).lastExternalWatermark, 'watermark-1');
   });
 });
+
+test('scheduled PCO result stores applied counts separately from held archives', async () => {
+  await withTestChurchDb(async churchId => {
+    const batch = await createBatch({ churchId, provider: 'planning_center', name: 'Members' });
+    await recordBatchResult({ churchId, provider: 'planning_center', batchId: batch.id, trigger: 'scheduled',
+      fetchMode: 'full', complete: true, status: 'review_required', externalWatermark: null,
+      counts: { archive: 0, reactivate: 1, pendingArchives: 6, skipped: 10 } });
+    assert.deepEqual(JSON.parse((await getBatch(churchId, 'planning_center', batch.id)).lastSyncResult),
+      { status: 'review_required', counts: { archive: 0, reactivate: 1, pendingArchives: 6 } });
+  });
+});

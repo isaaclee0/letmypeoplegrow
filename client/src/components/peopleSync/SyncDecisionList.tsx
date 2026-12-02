@@ -1,3 +1,4 @@
+import { archiveHoldMessage } from './OutsideSourceArchiveDecisions';
 // Prototype: one list of people to sort, each with its recommended answer
 // already chosen. Dev-only until the design settles (see
 // src/dev/SyncDecisionPrototypePage.tsx). Submits the same signed
@@ -140,7 +141,7 @@ function describe(
     const label = action?.linkRequired ? 'Link and archive' : 'Archive in LMPG';
     const selected = choice.kind === 'accept';
     return {
-      reason: 'Active in Planning Center, but outside every enabled sync list.',
+      reason: archiveHoldMessage(action?.archiveHoldReason) || 'Active in Planning Center, but outside every enabled sync list.',
       options: [
         { key: 'accept', choice: { kind: 'accept' }, statement: label,
           consequence: action?.linkRequired ? `Link ${nameOf(local)} to ${nameOf(external)} and archive their existing LMPG record` : 'Archive their existing LMPG record; keep the Planning Center link' },

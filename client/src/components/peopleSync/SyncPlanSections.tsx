@@ -5,11 +5,13 @@ import type { ArchiveAction, IdentityDecision, PeopleReviewOperationKind, People
 import type { ReviewGathering } from './GatheringReviewFilter';
 
 const ARCHIVE_REASON_COPY: Record<string, string> = {
+  outside_all_sync_sources: 'On none of your enabled Planning Center lists',
   provider_state_archived: 'Archived in the provider',
   provider_state_deceased: 'Marked deceased in the provider',
 };
 
-function isTerminalArchive(action: ArchiveAction): boolean {
+function isLifecycleArchive(action: ArchiveAction): boolean {
+  if (action.automatic && action.reason === 'outside_all_sync_sources') return true;
   return action.reason === 'provider_state_archived' || action.reason === 'provider_state_deceased';
 }
 
@@ -83,7 +85,7 @@ export function deriveSyncPlanView(review: PeopleSyncReview, state: SyncSelectio
     addToGathering: isV2 ? plan.addToGathering.filter(gatheringAdditionStillSelected) : plan.addToGathering,
     removeFromGathering: (isV2 ? plan.removeFromGathering.filter(suggestionStillAccepted) : plan.removeFromGathering)
       .filter((action) => action.automatic || !action.reviewRequired || state.acceptedGatheringRemovalIds?.has(action.id)),
-    archive: (isV2 ? plan.archive.filter(suggestionStillAccepted) : plan.archive).filter(isTerminalArchive),
+    archive: (isV2 ? plan.archive.filter(suggestionStillAccepted) : plan.archive).filter(isLifecycleArchive),
     reactivate: isV2 ? plan.reactivate.filter(suggestionStillAccepted) : plan.reactivate,
     skipped: plan.skipped,
     unmatchedLocalRegulars: plan.unmatchedLocalRegulars,
@@ -151,10 +153,11 @@ export default function SyncPlanSections({
   if (operationKind !== 'people_sync' && operationKind !== 'authority_switch') return null;
   const view = deriveSyncPlanView(review, state);
   const directory = review.plan.people || { external: {}, local: {} };
-  const terminalArchiveActions = archiveActions.filter(isTerminalArchive);
-  const manualArchiveActions = terminalArchiveActions.filter((action) => !action.automatic);
-  const automaticArchiveActions = terminalArchiveActions.filter((action) => action.automatic);
-  const localOnlyCount = review.coverage?.unlinkedActiveLocalRegulars ?? 0;
+  const lifecycleArchiveActions = archiveActions.filter(isLifecycleArchive);
+  const manualArchiveActions = lifecycleArchiveActions.filter((action) => !action.automatic);
+  const automaticArchiveActions = lifecycleArchiveActions.filter((action) => action.automatic);
+  const setupReview = review.plan.provider === 'planning_center' && (operationKind === 'authority_switch' || review.plan.reviewTrigger === 'setup_review');
+  const localOnlyCount = setupReview ? 0 : review.coverage?.unlinkedActiveLocalRegulars ?? 0;
   const externalPerson = (id: string) => displayName(directory.external[id]) || 'External person';
   const localPerson = (id: number) => displayName(directory.local[String(id)]) || 'Local person';
   const gatheringName = (id: number) => gatherings.find((gathering) => gathering.id === id)?.name || `Gathering ${id}`;
@@ -181,9 +184,9 @@ export default function SyncPlanSections({
     + view.renameFamily.length
     + view.automaticFamilies.length;
   const gatheringCount = view.addToGathering.length + view.removeFromGathering.length;
-  const lifecycleCount = terminalArchiveActions.length + localOnlyCount;
+  const lifecycleCount = lifecycleArchiveActions.length + localOnlyCount;
   const skippedCount = view.skipped.length
-    + view.unmatchedLocalRegulars.length
+    + (setupReview ? 0 : view.unmatchedLocalRegulars.length)
     + view.deferredExternalIds.length;
 
   return (
@@ -243,7 +246,7 @@ export default function SyncPlanSections({
         title="Lifecycle review"
         count={lifecycleCount}
         open
-        tone={terminalArchiveActions.length > 0 ? 'amber' : 'neutral'}
+        tone={lifecycleArchiveActions.length > 0 ? 'amber' : 'neutral'}
       >
         {automaticArchiveActions.length > 0 && <div>
           <h4 className="mb-2 text-sm font-semibold text-gray-950 dark:text-white">Automatic status updates</h4>
@@ -284,7 +287,7 @@ export default function SyncPlanSections({
         )}
 
         {localOnlyCount > 0 && (
-          <div className={terminalArchiveActions.length > 0 ? 'mt-4 border-t border-gray-200 pt-4 dark:border-gray-700' : ''}>
+          <div className={lifecycleArchiveActions.length > 0 ? 'mt-4 border-t border-gray-200 pt-4 dark:border-gray-700' : ''}>
             <h4 className="text-sm font-semibold text-gray-950 dark:text-white">Local-only people</h4>
             <p className="mt-1 text-sm text-gray-700 dark:text-gray-200">
               {localOnlyCount} active LMPG regular {localOnlyCount === 1 ? 'person is' : 'people are'} not linked to {providerLabel(review.plan.provider)}. They are retained in LMPG until you decide otherwise.
@@ -308,7 +311,7 @@ export default function SyncPlanSections({
       <CompactSection title="Skipped or unchanged" count={skippedCount}>
         <DenseChangeList>
           {view.skipped.map((action) => <li key={action.id}>{externalPerson(action.externalPersonId)} will remain unchanged.</li>)}
-          {view.unmatchedLocalRegulars.map((action) => <li key={action.id}>{localPerson(action.individualId)} will remain unchanged.</li>)}
+          {!setupReview && view.unmatchedLocalRegulars.map((action) => <li key={action.id}>{localPerson(action.individualId)} will remain unchanged.</li>)}
           {view.deferredExternalIds.map((externalId) => <li key={`deferred:${externalId}`}>{externalPerson(externalId)} will be skipped for now.</li>)}
         </DenseChangeList>
       </CompactSection>

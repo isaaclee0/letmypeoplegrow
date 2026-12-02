@@ -46,8 +46,9 @@ const { BUCKETS, computePeopleSyncPlan, summarizePlan } = require('./plan');
 const { DECISION_CONTRACT_VERSION, buildReviewContext, buildReviewDirectory } = require('./reviewContext');
 const { validateAndProjectLinkCorrections } = require('./linkCorrections');
 const { projectHouseholdChoices, decorateHouseholdChoicePlan, canonicalHouseholdChoices } = require('./householdChoices');
+const { holdUnsafeArchives } = require('./archiveGuardrails');
 const { addOutsideSourceArchiveProposals } = require('./outsideSourceReview');
-const { classifyUnlinkedRegulars, pendingSuggestionIndividualIds } = require('./notFoundRegulars');
+const { classifyUnlinkedRegulars, pendingSuggestionsByIndividual } = require('./notFoundRegulars');
 const { applyPeopleSyncPlan, validateSelections, isReviewTokenApplied } = require('./apply');
 const {
   digestPlan, digestReviewToken, createReviewToken, verifyReviewToken, verifyReviewTokenLineage,
@@ -179,13 +180,14 @@ function assertPeopleSyncEnabled(settings) {
 async function defaultGetSyncSettings(churchId) {
   const rows = await Database.queryForChurch(
     churchId,
-    `SELECT elvanto_include_contacts, elvanto_align_people_type, sync_enabled FROM people_sync_settings WHERE church_id = ? LIMIT 1`,
+    `SELECT elvanto_include_contacts, elvanto_align_people_type, sync_enabled, authoritative_rules_confirmed_at FROM people_sync_settings WHERE church_id = ? LIMIT 1`,
     [churchId]
   );
   const row = rows[0] || {};
   return {
     includeContacts: row.elvanto_include_contacts === undefined ? true : !!row.elvanto_include_contacts,
     alignPeopleType: row.elvanto_align_people_type === undefined ? true : !!row.elvanto_align_people_type,
+    authoritativeRulesConfirmed: !!row.authoritative_rules_confirmed_at,
     syncEnabled: row.sync_enabled === undefined ? true : !!row.sync_enabled,
   };
 }
@@ -376,6 +378,12 @@ function groupMembersByFamily(people) {
 function countsFromPlan(plan) {
   const counts = {};
   for (const bucket of BUCKETS) counts[bucket] = plan[bucket].length;
+  if (plan.provider === 'planning_center') {
+    if (counts.archive) counts.pendingArchives = counts.archive;
+    if (counts.reactivate) counts.pendingReactivations = counts.reactivate;
+    counts.archive = 0;
+    counts.reactivate = 0;
+  }
   counts.familyNamesUpdated = 0;
   counts.gatheringAssigned = 0;
   counts.gatheringRemoved = 0;
@@ -460,6 +468,8 @@ function sanitizePlanForReview(plan, externalPeople = [], localPeople = [], exte
     sanitized.keptReconciliations = plan.keptReconciliations.map((entry) => ({ ...entry, action: stripRawFields(entry.action) }));
   }
   if (plan.householdChoices) sanitized.householdChoices = plan.householdChoices;
+  if (plan.reviewTrigger) sanitized.reviewTrigger = plan.reviewTrigger;
+  if (plan.conditionalNotFoundRegulars) sanitized.conditionalNotFoundRegulars = plan.conditionalNotFoundRegulars;
   if (plan.sourceContext) sanitized.sourceContext = plan.sourceContext;
   return sanitized;
 }
@@ -540,14 +550,22 @@ async function finishAppliedRun(deps, {
   let refreshRequired = false;
   try {
     counts = mergeAppliedCounts(applyResult, plan);
-    if (reviewRequiredWhenHeld && hasHeldItems(plan)) status = 'review_required';
+    if (counts.pendingArchives > 0 || (reviewRequiredWhenHeld && hasHeldItems(plan))) status = 'review_required';
+    if (provider === 'planning_center' && status === 'review_required' && (counts.archive || counts.reactivate)) {
+      // Older review rows stored proposed and applied lifecycle counts under the
+      // same keys. Explicit pending counts make a partially applied run readable.
+      counts.pendingArchives ??= 0;
+      counts.pendingReactivations ??= 0;
+    }
   } catch (classifyErr) {
     refreshRequired = true;
     logger.error(`peopleSync orchestrator: failed to classify run outcome for church ${churchId} run ${runId}: ${classifyErr.message}`);
   }
 
   try {
-    await deps.finishRun({ churchId, provider, runId, status, counts, externalWatermark, sourceProvenance });
+    await deps.finishRun({ churchId, provider, runId, status, counts, externalWatermark, sourceProvenance,
+      ...(provider === 'planning_center' && !reviewRequiredWhenHeld ? { appliedCounts: applyResult } : {}),
+    });
   } catch (finishErr) {
     refreshRequired = true;
     logger.error(
@@ -819,11 +837,12 @@ function observePlanningCenterLifecycle(states, people) {
 
 async function acquireCompleteProviderSources({
   churchId, provider, batches, settings, credentials, adapter, deps,
-  connectionExpectation = null, signal = null,
+  connectionExpectation = null, signal = null, authoritative = false,
 }) {
   const eligibleByBatch = new Map();
   const memberIdsByBatch = new Map();
   const activeMemberIdsByBatch = new Map();
+  const readTokens = new Map();
   const seenMemberExternalIds = new Set();
   const memberPeopleById = new Map();
   const ineligibleMemberPeopleById = new Map();
@@ -845,6 +864,16 @@ async function acquireCompleteProviderSources({
       throw new OrchestratorError('SYNC_SOURCE_SELECTION_REQUIRED', `Batch ${batch.id} needs a sync source selection`, 409);
     }
     const activeRead = !batch.effectiveSourceIsDraft && sameSourceIdentity(selectedSource, batch.source);
+    let readOwnership = {};
+    if (activeRead && provider === 'planning_center') {
+      try {
+        const token = await (deps.beginBatchRead || sourceMembers.beginBatchRead)(churchId, provider, batch);
+        if (token) readTokens.set(batch.id, token);
+      } catch (error) {
+        logger.warn(`Could not reserve list membership read for batch ${batch.id}: ${safeErrorMessage(error)}`);
+      }
+      readOwnership = { readToken: readTokens.get(batch.id) ?? null };
+    }
     let sourceSnapshot;
     try {
       sourceSnapshot = await adapter.fetchSourceSnapshot({
@@ -963,7 +992,7 @@ async function acquireCompleteProviderSources({
         await deps.recordActiveSourceAvailable({
           churchId, provider, batchId: batch.id, expectedSource: batch.source,
           observedSource: sourceSnapshot.source, checkedAt: sourceSnapshot.fetchedAt,
-          connectionExpectation, signal,
+          connectionExpectation, signal, ...readOwnership,
         });
       }
     } catch (error) {
@@ -980,7 +1009,8 @@ async function acquireCompleteProviderSources({
         await recordSourceFailureSafely(deps, {
           churchId, provider, batchId: batch.id, expectedSource: batch.source,
           code: failure.code, checkedAt: new Date().toISOString(),
-          connectionExpectation, signal,
+          notifyOnError: provider === 'planning_center' && authoritative && settings.authoritativeRulesConfirmed === true,
+          connectionExpectation, signal, ...readOwnership,
         });
       }
       if (typeof failure.code === 'string' && failure.code.startsWith('SYNC_SOURCE_')) {
@@ -993,10 +1023,16 @@ async function acquireCompleteProviderSources({
   // Every source snapshot above was complete (an incomplete one throws), so
   // the active lists' membership is safe to record. Draft-source reads are
   // excluded: they are not what the list currently syncs. Recording is a
-  // convenience for removal warnings and must never fail a sync.
+  // prerequisite for off-list archives and restores. Unrelated sync actions
+  // can proceed when membership could not be recorded.
   for (const [batchId, memberIds] of activeMemberIdsByBatch) {
     try {
-      await (deps.recordBatchMembers || sourceMembers.recordBatchMembers)(churchId, provider, batchId, [...memberIds]);
+      const batch = batches.find(candidate => candidate.id === batchId);
+      await (deps.recordBatchMembers || sourceMembers.recordBatchMembers)(churchId, provider, batchId, [...memberIds], {
+        sourceRevision: batch.sourceRevision, sourceExternalId: batch.source.externalId,
+        ...(provider === 'planning_center' ? { readToken: readTokens.get(batch.id) ?? null } : {}),
+        connectionGeneration: connectionExpectation?.generation,
+      });
     } catch (error) {
       logger.warn(`Failed to record list membership for batch ${batchId} (church ${churchId}): ${error.message}`);
     }
@@ -1032,6 +1068,7 @@ async function acquireCompleteProviderSources({
     ineligibleMemberPeople: [...ineligibleMemberPeopleById.values()],
     eligibleByBatch,
     memberIdsByBatch,
+    readTokens,
     seenMemberExternalIds,
     sourceProvenance,
   };
@@ -1091,7 +1128,8 @@ async function acquirePipelineState(input) {
       // used for manual linking. A cache failure must never fail a sync.
       try {
         const { people, householdNamesById } = directoryStore.directoryInputFromSnapshot(directorySnapshot);
-        await directoryStore.replaceDirectory(input.churchId, people, directorySnapshot.fetchedAt, householdNamesById);
+        await directoryStore.replaceDirectory(input.churchId, people, directorySnapshot.fetchedAt, householdNamesById,
+          input.connectionExpectation?.generation);
       } catch (error) {
         logger.warn(`Failed to store Planning Center directory for church ${input.churchId}: ${error.message}`);
       }
@@ -1109,6 +1147,7 @@ async function acquirePipelineState(input) {
   return {
     ...input,
     ...providerState,
+    completeActiveListUnion: readAllActiveLists(input, providerState.memberIdsByBatch),
     directorySnapshot,
     householdVetoIds: directoryHouseholdVetoes(providerState, directorySnapshot, automaticLinks),
     automaticLinks,
@@ -1253,14 +1292,27 @@ function needsNotFoundDirectory(input) {
 function addNotFoundRegulars(plan, acquired, personLinks, matchReviewState) {
   plan.archive = plan.archive.filter((action) => action.reason !== 'outside_all_sync_sources' ||
     (!action.linkRequired && acquired.trigger !== 'authority_switch'));
-  plan.unmatchedLocalRegulars = classifyUnlinkedRegulars({
+  const suggestions = pendingSuggestionsByIndividual(plan);
+  const rows = classifyUnlinkedRegulars({
     individuals: acquired.individuals,
     personLinks,
     directorySnapshot: acquired.directorySnapshot,
     memberExternalIds: acquired.seenMemberExternalIds,
-    pendingIndividualIds: pendingSuggestionIndividualIds(plan),
     matchReviewState,
   });
+  plan.unmatchedLocalRegulars = rows.filter(row => !suggestions.has(row.individualId));
+  const conditional = rows.filter(row => suggestions.has(row.individualId)).map(row => ({
+    ...row, pendingExternalIds: [...suggestions.get(row.individualId)].sort(),
+  }));
+  if (conditional.length) plan.conditionalNotFoundRegulars = conditional;
+}
+
+function readAllActiveLists(acquired, memberIdsByBatch) {
+  const enabled = acquired.allBatches.filter(batch => batch.enabled);
+  return acquired.provider === 'planning_center' && acquired.batchId === null &&
+    acquired.trigger !== 'authority_switch' && enabled.length > 0 && acquired.batches.length === enabled.length &&
+    enabled.every(batch => batch.source && !batch.draftSource && !batch.needsSourceReview &&
+      memberIdsByBatch.has(batch.id)) && acquired.batches.every(batch => !batch.effectiveSourceIsDraft);
 }
 
 function computeProjectedPlan(acquired, correction, matcherResult, effectiveReviewState) {
@@ -1287,6 +1339,7 @@ function computeProjectedPlan(acquired, correction, matcherResult, effectiveRevi
     eligibleByBatch: acquired.eligibleByBatch,
     memberIdsByBatch: acquired.memberIdsByBatch,
     settings: acquired.settings,
+    completeActiveListUnion: acquired.completeActiveListUnion,
     authoritative: acquired.authoritative,
     activeAuthority: acquired.activeAuthority,
     trigger: acquired.trigger,
@@ -1311,13 +1364,22 @@ function computeProjectedPlan(acquired, correction, matcherResult, effectiveRevi
   });
   appendDeferredCorrectionRows(plan, correction.unlinkedExternalIds);
 
-  if (acquired.directorySnapshot && canReviewOutsideSources(acquired)) {
+  if (acquired.directorySnapshot && canReviewOutsideSources(acquired) && !acquired.settings.authoritativeRulesConfirmed) {
     plan = addOutsideSourceArchiveProposals(plan, {
       directorySnapshot: acquired.directorySnapshot, individuals: acquired.individuals,
       personLinks: correction.projectedLinks, matchReviewState: effectiveReviewState,
       memberExternalIds: acquired.seenMemberExternalIds,
       sourceNames: acquired.batches.map((batch) => batch.effectiveSource.name),
     });
+  }
+  if (automaticLinks && acquired.settings.authoritativeRulesConfirmed) {
+    const linked = new Set(automaticLinks.values());
+    const activeLinkedRegularCount = acquired.individuals.filter(person =>
+      linked.has(person.id) && person.isActive && person.peopleType === 'regular').length;
+    plan = holdUnsafeArchives(plan, {
+      activeLinkedRegularCount, syncEnabled: acquired.settings.syncEnabled !== false,
+      allSourcesHealthy: acquired.completeActiveListUnion && acquired.sourceProvenance.every(source => source.memberCount > 0),
+    }).plan;
   }
   if (classifiesNotFoundRegulars(acquired)) addNotFoundRegulars(plan, acquired, correction.projectedLinks, effectiveReviewState);
   // Signed in the digest: a setup-review token never verifies against an
@@ -1834,7 +1896,9 @@ async function applyReviewed({
     // recorded as failed.
     assertSyncActive(signal);
     applyResult = await deps.applyPeopleSyncPlan({
-      churchId, provider, plan: body.plan, selections, userId,
+      churchId, provider, plan: body.plan, selections, userId, runId: run.id,
+      archiveEvidence: { memberIdsByBatch: body.memberIdsByBatch, lifecycleStates: body.lifecycleStates, readTokens: body.readTokens,
+        confirmedUnion: body.completeActiveListUnion && body.settings?.authoritativeRulesConfirmed },
       pendingIdentityObservations: body.pendingIdentityObservations,
       activateAuthority: isAuthoritySwitch,
       authorityPreviewId,
@@ -1990,7 +2054,9 @@ async function runUnattended({ churchId, provider, batchId, forceFull = false, t
     // additions are accepted. Ambiguities are deferred. The transaction
     // revalidates established-link automatic actions before applying them.
     applyResult = await deps.applyPeopleSyncPlan({
-      churchId, provider, plan: body.plan,
+      churchId, provider, plan: body.plan, runId: run.id,
+      archiveEvidence: { memberIdsByBatch: body.memberIdsByBatch, lifecycleStates: body.lifecycleStates, readTokens: body.readTokens,
+        confirmedUnion: body.completeActiveListUnion && body.settings?.authoritativeRulesConfirmed },
       unattended: true,
       selections: {
         decisionContractVersion: 2,
@@ -2031,7 +2097,11 @@ async function runUnattended({ churchId, provider, batchId, forceFull = false, t
       // unmatched-local review does not vary per batch today), which is
       // what makes per-provider (not per-batch) notification dedup safe;
       // revisit if a held bucket ever becomes batch-scoped.
-      await deps.notifyReviewRequired({ churchId, provider, runId: run.id, counts: heldCountsFromPlan(body.plan) });
+      const heldArchiveIds = body.plan.archive.filter(action => !action.automatic && action.reason === 'outside_all_sync_sources')
+        .map(action => action.id);
+      await deps.notifyReviewRequired({ churchId, provider, runId: run.id, counts: heldCountsFromPlan(body.plan),
+        ...(provider === 'planning_center' && heldArchiveIds.length ? { heldArchiveIds } : {}),
+      });
     } catch (notifyErr) {
       logger.error(`peopleSync orchestrator: review notification failed for church ${churchId} run ${run.id}: ${notifyErr.message}`);
     }
