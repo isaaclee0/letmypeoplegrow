@@ -106,14 +106,37 @@ test('a turn-on review carrying not-found rows still verifies and applies agains
   assert.deepEqual(await authority.getAuthority(churchId), { active: 'planning_center', pending: null });
 }));
 
-test('a turn-on with an unpromoted list skips the directory read and lists every unlinked regular as not found', async () => withTestChurchDb(async (churchId) => {
+test('draft-only lists at authority_switch still classify an off-list directory match as in_pco_off_list', async () => withTestChurchDb(async (churchId) => {
   const { deps } = await fixture(churchId, { authorityProvider: 'none', draftOnly: true });
   let directoryReads = 0;
   const provider = deps.getProvider();
   const counted = { ...deps, getProvider: () => ({ ...provider, fetchReconciliationSnapshot: async (args) => { directoryReads += 1; return provider.fetchReconciliationSnapshot(args); } }) };
   const review = await orchestrator.previewAuthoritySwitch({ churchId, provider: 'planning_center' }, counted);
+  assert.equal(directoryReads, 1);
+  // Mia is a member of the draft list, so she is a pending suggestion, not off-list.
+  assert.deepEqual(review.plan.unmatchedLocalRegulars, [offListRow(1, 'nora'), notFoundRow(2)]);
+  // Outside-list archive proposals stay gated on fully active lists.
+  assert.deepEqual(review.plan.archive.filter((action) => action.reason === 'outside_all_sync_sources'), []);
+  // The read also refreshes the stored directory used by the person picker.
+  const stored = await Database.query('SELECT external_person_id FROM planning_center_directory WHERE church_id = ? ORDER BY external_person_id', [churchId]);
+  assert.deepEqual(stored.map((row) => row.external_person_id), ['lee', 'mia', 'nora', 'vera']);
+  // The same draft promotion and directory read reproduce the signed plan at apply.
+  const applied = await orchestrator.applyReviewed({
+    churchId, provider: 'planning_center', batchId: null, reviewToken: review.reviewToken,
+    operationKind: 'authority_switch', selections: deferAll(review),
+  }, counted);
+  assert.equal(applied.status, 'applied');
+  assert.equal(directoryReads, 2);
+}));
+
+test('a draft-only manual review still skips the directory read', async () => withTestChurchDb(async (churchId) => {
+  const { deps } = await fixture(churchId, { draftOnly: true });
+  let directoryReads = 0;
+  const provider = deps.getProvider();
+  const counted = { ...deps, getProvider: () => ({ ...provider, fetchReconciliationSnapshot: async (args) => { directoryReads += 1; return provider.fetchReconciliationSnapshot(args); } }) };
+  const review = await orchestrator.buildReview({ churchId, provider: 'planning_center', batchId: null, trigger: 'manual' }, counted);
   assert.equal(directoryReads, 0);
-  assert.deepEqual(review.plan.unmatchedLocalRegulars, [notFoundRow(1), notFoundRow(2)]);
+  assert.deepEqual(review.plan.unmatchedLocalRegulars, []);
 }));
 
 test('setup review classifies unlinked regulars and keeps linked outside-list archive proposals', async () => withTestChurchDb(async (churchId) => {

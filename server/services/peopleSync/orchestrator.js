@@ -1027,7 +1027,9 @@ async function acquirePipelineState(input) {
     }
   }
   let directorySnapshot = null;
-  if (input.trigger !== 'scheduled' && canReviewOutsideSources(input)) {
+  // Turn-on and the setup review always read the full directory for the
+  // not-found step, even while a list still has an unpromoted draft source.
+  if (input.trigger !== 'scheduled' && (canReviewOutsideSources(input) || needsNotFoundDirectory(input))) {
     directorySnapshot = await input.adapter.fetchReconciliationSnapshot({ churchId: input.churchId, signal: input.signal });
     if (!isCompleteSourceSnapshot(directorySnapshot, input.provider)) throw sourceIncomplete(input.provider);
     if (input.provider === 'planning_center') {
@@ -1182,13 +1184,18 @@ function classifiesNotFoundRegulars({ provider, authoritative, trigger }) {
   return provider === 'planning_center' && authoritative === true && NOT_FOUND_REVIEW_TRIGGERS.has(trigger);
 }
 
+function needsNotFoundDirectory(input) {
+  return classifiesNotFoundRegulars(input) && typeof input.adapter?.fetchReconciliationSnapshot === 'function';
+}
+
 // The not-found step replaces outside-list archive proposals for unlinked
 // people, so one person never appears twice. A turn-on also drops the
 // already-linked outside-list proposals: apply only accepts those in a
 // people_sync review, and a turn-on never produced them before it read the
-// full directory. Without a directory read (an enabled list still has a
-// draft source) every unlinked regular is classified not_in_pco, so the step
-// still requires a decision for each of them.
+// full directory. memberExternalIds is every member read in this run across
+// the reviewed lists, draft or active (drafts become active on apply). If the
+// adapter cannot read a directory, every unlinked regular is not_in_pco, so
+// the step still requires a decision for each of them.
 function addNotFoundRegulars(plan, acquired, personLinks) {
   plan.archive = plan.archive.filter((action) => action.reason !== 'outside_all_sync_sources' ||
     (!action.linkRequired && acquired.trigger !== 'authority_switch'));
@@ -1249,7 +1256,7 @@ function computeProjectedPlan(acquired, correction, matcherResult, effectiveRevi
   });
   appendDeferredCorrectionRows(plan, correction.unlinkedExternalIds);
 
-  if (acquired.directorySnapshot) {
+  if (acquired.directorySnapshot && canReviewOutsideSources(acquired)) {
     plan = addOutsideSourceArchiveProposals(plan, {
       directorySnapshot: acquired.directorySnapshot, individuals: acquired.individuals,
       personLinks: correction.projectedLinks, matchReviewState: effectiveReviewState,
