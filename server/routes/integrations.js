@@ -26,6 +26,7 @@ const { resolveVisibleSource } = require('../services/peopleSync/sourceSelection
 const peopleSyncAuthority = require('../services/peopleSync/authority');
 const directoryStore = require('../services/planningCenter/directoryStore');
 const providerRegistry = require('../services/peopleSync/providerRegistry');
+const sourceMembers = require('../services/peopleSync/sourceMembers');
 
 const router = express.Router();
 
@@ -1516,6 +1517,23 @@ router.put('/planning-center/sync-batches/:id', async (req, res) => {
     }
     logger.error('Update PCO sync batch error:', error);
     res.status(500).json({ error: 'Failed to update sync batch.' });
+  }
+});
+
+// How many people only this list keeps as regulars. PCO is the people source,
+// so removing or disabling a list archives them at the next sync.
+router.get('/planning-center/sync-batches/:id/removal-impact', async (req, res) => {
+  try {
+    const churchId = req.user.church_id;
+    const batchId = parsePositiveSafeInteger(req.params.id);
+    if (batchId === null) return res.status(400).json({ error: 'Invalid sync batch id.' });
+    const existing = await pcoSync.getBatch(churchId, batchId);
+    if (!existing) return res.status(404).json({ error: 'Sync batch not found.' });
+    const onlyOnThisList = await sourceMembers.countOnlyInBatch(churchId, 'planning_center', batchId);
+    res.json({ onlyOnThisList });
+  } catch (error) {
+    logger.error('PCO sync batch removal impact error:', error);
+    res.status(500).json({ error: 'Failed to count people on this list.' });
   }
 });
 

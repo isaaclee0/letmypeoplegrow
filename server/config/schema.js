@@ -405,6 +405,17 @@ CREATE INDEX IF NOT EXISTS idx_people_sync_batch_identity_projection_item_lookup
 ${peopleSyncRunsTableSql('people_sync_runs')}
 CREATE INDEX IF NOT EXISTS idx_people_sync_runs_church ON people_sync_runs(church_id);
 CREATE INDEX IF NOT EXISTS idx_people_sync_runs_lookup ON people_sync_runs(church_id, provider, batch_id, started_at);
+
+-- Which provider people were on each synced list at the last complete read.
+-- Used to warn how many people a list removal would archive.
+CREATE TABLE IF NOT EXISTS people_sync_source_members (
+  church_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  batch_id INTEGER NOT NULL,
+  external_person_id TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (church_id, provider, batch_id, external_person_id)
+);
 `;
 
 const ONBOARDING_PROGRESS_SCHEMA = `

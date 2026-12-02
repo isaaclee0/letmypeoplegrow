@@ -18,7 +18,7 @@ vi.mock('../../services/api', () => ({
   integrationsAPI: {
     getPlanningCenterSyncBatches: vi.fn(), getPlanningCenterSyncStats: vi.fn(),
     getCheckinAvailability: vi.fn(), authorizePlanningCenter: vi.fn(),
-    disconnectPlanningCenter: vi.fn(), deletePlanningCenterSyncBatch: vi.fn(),
+    disconnectPlanningCenter: vi.fn(), deletePlanningCenterSyncBatch: vi.fn(), getPlanningCenterBatchRemovalImpact: vi.fn(),
     getPlanningCenterBatchPlan: vi.fn(), previewPlanningCenterLinkCorrections: vi.fn(),
     applyPlanningCenterBatch: vi.fn(),
   },
@@ -358,10 +358,35 @@ describe('PlanningCenterIntegrationPanel source drafts', () => {
     expect(await screen.findByText('Members')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
     expect(screen.getByText('Batch editor')).toBeInTheDocument();
+    vi.mocked(integrationsAPI.getPlanningCenterBatchRemovalImpact).mockResolvedValue({ data: { onlyOnThisList: 3 } } as any);
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+    expect(await screen.findByText(/3 people are only on this list\. They'll be archived at the next sync\./)).toBeInTheDocument();
+    expect(integrationsAPI.deletePlanningCenterSyncBatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete list' }));
 
     await waitFor(() => expect(integrationsAPI.deletePlanningCenterSyncBatch).toHaveBeenCalledWith(12));
     await waitFor(() => expect(integrationsAPI.getPlanningCenterSyncBatches).toHaveBeenCalledTimes(2));
+  });
+
+  it('confirms list deletion without a count when the impact lookup fails', async () => {
+    vi.mocked(integrationsAPI.deletePlanningCenterSyncBatch).mockResolvedValue({ data: { success: true } });
+    vi.mocked(integrationsAPI.getPlanningCenterBatchRemovalImpact).mockRejectedValue(new Error('boom'));
+    renderPanel();
+    expect(await screen.findByText('Members')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText('People only on this list will be archived at the next sync.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete list' }));
+    await waitFor(() => expect(integrationsAPI.deletePlanningCenterSyncBatch).toHaveBeenCalledWith(12));
+  });
+
+  it('omits the archive line when nobody is only on the list', async () => {
+    vi.mocked(integrationsAPI.getPlanningCenterBatchRemovalImpact).mockResolvedValue({ data: { onlyOnThisList: 0 } } as any);
+    renderPanel();
+    expect(await screen.findByText('Members')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText('No one is only on this list.')).toBeInTheDocument();
+    expect(screen.queryByText(/archived at the next sync/)).not.toBeInTheDocument();
   });
 
   it('shows source check errors with their safe code instead of calling the source missing', async () => {

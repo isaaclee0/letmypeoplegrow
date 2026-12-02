@@ -100,6 +100,8 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
   const editingButtonRef = useRef<HTMLButtonElement>(null);
   const [legacyBatchPendingDelete, setLegacyBatchPendingDelete] = useState<PeopleSyncBatch | null>(null);
   const [legacyBatchDeleting, setLegacyBatchDeleting] = useState(false);
+  const [batchPendingDelete, setBatchPendingDelete] = useState<{ batch: PeopleSyncBatch; onlyOnThisList: number | null; loading: boolean } | null>(null);
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [legacyBatchDeleteError, setLegacyBatchDeleteError] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
   const [checkinAvailable, setCheckinAvailable] = useState(false);
@@ -204,12 +206,32 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
     }
   };
 
-  const deleteBatch = async (batchId: number) => {
+  // Deleting a list can archive people who are on no other list, so fetch the
+  // impact first and confirm. A failed count must not block deletion.
+  const requestDeleteBatch = async (batch: PeopleSyncBatch) => {
+    setBatchPendingDelete({ batch, onlyOnThisList: null, loading: true });
     try {
-      await integrationsAPI.deletePlanningCenterSyncBatch(batchId);
+      const { data } = await integrationsAPI.getPlanningCenterBatchRemovalImpact(batch.id);
+      const count = Number(data?.onlyOnThisList);
+      setBatchPendingDelete({ batch, onlyOnThisList: Number.isFinite(count) ? count : null, loading: false });
+    } catch (e) {
+      logger.error('Failed to load list removal impact:', e);
+      setBatchPendingDelete({ batch, onlyOnThisList: null, loading: false });
+    }
+  };
+
+  const confirmDeleteBatch = async () => {
+    if (!batchPendingDelete || batchPendingDelete.loading || batchDeleting) return;
+    setBatchDeleting(true);
+    try {
+      await integrationsAPI.deletePlanningCenterSyncBatch(batchPendingDelete.batch.id);
+      setBatchPendingDelete(null);
       await reloadAfterBatchMutation();
     } catch (e: any) {
+      setBatchPendingDelete(null);
       setPlanningCenterError(planningCenterBatchErrorMessage(e, 'Failed to delete sync batch.'));
+    } finally {
+      setBatchDeleting(false);
     }
   };
 
@@ -586,7 +608,7 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
                             aria-expanded={editingBatchId === batch.id} onClick={() => setEditingBatch(batch)}
                             className="text-sm underline text-gray-600 dark:text-gray-300">Edit</button>
                           {batch.needsSourceReview && !batch.initialSourceReviewPending && <button type="button" onClick={() => void discardDraft(batch.id)} className="text-sm underline text-gray-600 dark:text-gray-300">Discard source draft</button>}
-                          <button type="button" onClick={() => deleteBatch(batch.id)} className="text-sm underline text-red-600 dark:text-red-400">Delete</button>
+                          <button type="button" onClick={() => void requestDeleteBatch(batch)} className="text-sm underline text-red-600 dark:text-red-400">Delete</button>
                         </div>
                       </div>
                       {editingBatchId === batch.id && (
@@ -755,6 +777,30 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
                 Disconnect
               </button>}
             </div>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={batchPendingDelete !== null}
+        onClose={() => { if (!batchDeleting) setBatchPendingDelete(null); }}
+      >
+        <div className="relative bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full mx-4 p-6">
+          <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Delete this list?</h3>
+          {batchPendingDelete?.loading ? (
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">Checking who is only on this list…</p>
+          ) : batchPendingDelete?.onlyOnThisList === null ? (
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">People only on this list will be archived at the next sync.</p>
+          ) : batchPendingDelete && batchPendingDelete.onlyOnThisList > 0 ? (
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+              {batchPendingDelete.onlyOnThisList} {batchPendingDelete.onlyOnThisList === 1 ? 'person is' : 'people are'} only on this list. They'll be archived at the next sync.
+            </p>
+          ) : (
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">No one is only on this list.</p>
+          )}
+          <div className="mt-6 flex gap-3">
+            <button type="button" disabled={batchDeleting} onClick={() => setBatchPendingDelete(null)} className="flex-1 inline-flex justify-center items-center px-4 py-2 border border-gray-300 shadow-sm text-sm font-medium rounded-md text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-50">Cancel</button>
+            <button type="button" disabled={batchDeleting || batchPendingDelete?.loading} onClick={() => void confirmDeleteBatch()} className="flex-1 inline-flex justify-center items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-red-600 hover:bg-red-700 disabled:opacity-50">{batchDeleting ? 'Deleting…' : 'Delete list'}</button>
           </div>
         </div>
       </Modal>

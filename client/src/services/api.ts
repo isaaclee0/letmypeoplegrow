@@ -1269,6 +1269,8 @@ export const integrationsAPI = {
     api.post<{ success: true; batch: PeopleSyncBatch }>('/integrations/planning-center/sync-batches', data, { timeout: 120000 }),
   updatePlanningCenterSyncBatch: (id: number, data: PlanningCenterSyncBatchPatch) =>
     api.put(`/integrations/planning-center/sync-batches/${id}`, data, { timeout: 120000 }),
+  getPlanningCenterBatchRemovalImpact: (id: number) =>
+    api.get<{ onlyOnThisList: number }>(`/integrations/planning-center/sync-batches/${id}/removal-impact`),
   deletePlanningCenterSyncBatch: (id: number) =>
     api.delete(`/integrations/planning-center/sync-batches/${id}`),
   getPlanningCenterSyncPlan: () =>

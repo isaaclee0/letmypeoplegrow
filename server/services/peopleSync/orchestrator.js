@@ -68,6 +68,7 @@ const { assertBatchReviewable, assertBatchRunnable } = require('./batchOperation
 const backgroundCheckSync = require('../planningCenter/backgroundCheckSync');
 const medicalNotesSync = require('../planningCenter/medicalNotesSync');
 const directoryStore = require('../planningCenter/directoryStore');
+const sourceMembers = require('./sourceMembers');
 
 const PROVIDERS = new Set(['planning_center', 'elvanto']);
 const BUILD_REVIEW_TRIGGERS = new Set(['onboarding', 'manual', 'full_reconciliation']);
@@ -764,6 +765,7 @@ async function acquireCompleteProviderSources({
 }) {
   const eligibleByBatch = new Map();
   const memberIdsByBatch = new Map();
+  const activeMemberIdsByBatch = new Map();
   const seenMemberExternalIds = new Set();
   const memberPeopleById = new Map();
   const ineligibleMemberPeopleById = new Map();
@@ -898,6 +900,7 @@ async function acquireCompleteProviderSources({
       sourceProvenance.push(provenanceEntry);
 
       if (activeRead) {
+        activeMemberIdsByBatch.set(batch.id, memberIds);
         assertSyncActive(signal);
         await deps.recordActiveSourceAvailable({
           churchId, provider, batchId: batch.id, expectedSource: batch.source,
@@ -926,6 +929,18 @@ async function acquireCompleteProviderSources({
         throw describedSourceFailure(provider, batch, selectedSource, failure);
       }
       throw failure;
+    }
+  }
+
+  // Every source snapshot above was complete (an incomplete one throws), so
+  // the active lists' membership is safe to record. Draft-source reads are
+  // excluded: they are not what the list currently syncs. Recording is a
+  // convenience for removal warnings and must never fail a sync.
+  for (const [batchId, memberIds] of activeMemberIdsByBatch) {
+    try {
+      await (deps.recordBatchMembers || sourceMembers.recordBatchMembers)(churchId, provider, batchId, [...memberIds]);
+    } catch (error) {
+      logger.warn(`Failed to record list membership for batch ${batchId} (church ${churchId}): ${error.message}`);
     }
   }
 

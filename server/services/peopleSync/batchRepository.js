@@ -414,6 +414,12 @@ async function deleteBatch(churchId, provider, batchId) {
   assertProvider(provider);
   const result = await Database.queryForChurch(churchId,
     'DELETE FROM people_sync_batches WHERE id = ? AND church_id = ? AND provider = ?', [batchId, churchId, provider]);
+  if (result.affectedRows > 0) {
+    // Recorded list membership has no meaning once its list is gone.
+    await Database.queryForChurch(churchId,
+      'DELETE FROM people_sync_source_members WHERE church_id = ? AND provider = ? AND batch_id = ?',
+      [churchId, provider, batchId]);
+  }
   return result.affectedRows > 0;
 }
 
