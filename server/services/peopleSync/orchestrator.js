@@ -108,6 +108,59 @@ function assertOperationalBatch(assertion, batch, authorityProvider) {
   }
 }
 
+// The standalone "Not found in Planning Center" setup review: whole
+// integration scope only (a single batch drops draft-only lists out of the
+// member set and would misclassify people), and only while Planning Center
+// is the church's active people source.
+function assertSetupReviewScope({ provider, batchId }) {
+  if (provider !== 'planning_center') {
+    throw new OrchestratorError('SYNC_TRIGGER_INVALID', 'The setup review is available for Planning Center only.', 400);
+  }
+  if (batchId !== null && batchId !== undefined) {
+    throw new OrchestratorError('SYNC_SETUP_REVIEW_SCOPE', 'The setup review covers every list, so it cannot run for one batch.', 400);
+  }
+}
+
+function assertSetupReviewAuthority(authorityState) {
+  if (authorityState?.active !== 'planning_center') {
+    throw new OrchestratorError('SYNC_AUTHORITY_MISMATCH', 'Planning Center is not the active people source for this church.', 409);
+  }
+}
+
+// Interactive reviews that can be previewed again or applied: an ordinary
+// Review & sync, or the setup review. The rebuilt plan must use the review's
+// own trigger, or its not-found rows (and digest) would not match.
+const REVIEWED_TRIGGERS = new Set(['manual', 'setup_review']);
+
+function reviewedTrigger(value) {
+  const trigger = value === undefined ? 'manual' : value;
+  if (!REVIEWED_TRIGGERS.has(trigger)) {
+    throw new OrchestratorError('SYNC_TRIGGER_INVALID', `Invalid review trigger: ${value}`, 400);
+  }
+  return trigger;
+}
+
+// What not-found decision validation needs beyond the signed plan: the PCO
+// directory read this plan was built from (link targets must be in it) and
+// every PCO person linked once this review's corrections apply.
+function notFoundContextFor(body) {
+  const directoryExternalIds = body.directorySnapshot
+    ? new Set(directoryStore.directoryInputFromSnapshot(body.directorySnapshot).people.map((person) => String(person.id)))
+    : null;
+  return {
+    directoryExternalIds,
+    linkedExternalIds: new Set((body.correction?.projectedLinks || []).map((link) => String(link.externalPersonId))),
+  };
+}
+
+function selectionsError(error) {
+  return new OrchestratorError(
+    error?.code === 'SYNC_NOT_FOUND_UNDECIDED' ? error.code : 'SYNC_SELECTIONS_INVALID',
+    error.message,
+    400
+  );
+}
+
 function assertPeopleSyncEnabled(settings) {
   if (settings.syncEnabled === false) {
     throw new OrchestratorError('SYNC_PAUSED', 'People sync is paused for this church.', 409);
@@ -337,7 +390,8 @@ function mergeAppliedCounts(applyResult, plan) {
     ...applyResult,
     ambiguousPeople: plan.ambiguousPeople.length,
     familyConflicts: Math.max(0, plan.familyConflicts.length - (applyResult.familyConflicts || 0)) + pendingHouseholdChoices(plan),
-    unmatchedLocalRegulars: plan.unmatchedLocalRegulars.length,
+    // Rows resolved by this apply's not-found decisions are no longer pending.
+    unmatchedLocalRegulars: Math.max(0, plan.unmatchedLocalRegulars.length - (applyResult.unmatchedLocalRegulars || 0)),
     renameFamily: plan.renameFamily.length,
     skipped: plan.skipped.length,
   };
@@ -1266,6 +1320,10 @@ function computeProjectedPlan(acquired, correction, matcherResult, effectiveRevi
     });
   }
   if (classifiesNotFoundRegulars(acquired)) addNotFoundRegulars(plan, acquired, correction.projectedLinks, effectiveReviewState);
+  // Signed in the digest: a setup-review token never verifies against an
+  // ordinary manual plan (or vice versa), and apply confirms the rules only
+  // for this review.
+  if (acquired.trigger === 'setup_review') plan.reviewTrigger = 'setup_review';
 
   const externalPeople = [...planningPeople, ...acquired.contextPeople];
   const displayedIds = new Set(externalPeople.map((person) => String(person.id)));
@@ -1353,7 +1411,9 @@ async function buildReview({
     throw new OrchestratorError('SYNC_TRIGGER_INVALID', `Invalid buildReview trigger: ${trigger}`, 400);
   }
 
+  if (trigger === 'setup_review') assertSetupReviewScope({ provider, batchId });
   const pre = await loadPreconditions({ churchId, provider, batchId, deps });
+  if (trigger === 'setup_review') assertSetupReviewAuthority(pre.authorityState);
   assertPeopleSyncEnabled(pre.settings);
   const reviewedBatch = batchId !== null && batchId !== undefined
     ? pre.batches.find((candidate) => String(candidate.id) === String(batchId))
@@ -1411,12 +1471,16 @@ async function buildReview({
 // this interactive edit preview deliberately creates no audit run.
 async function previewLinkCorrections({
   churchId, provider, batchId = null, baseReviewToken, linkCorrections, householdChoices = {}, signal,
+  trigger: requestedTrigger,
 } = {}, overrides = {}) {
   const deps = mergeDeps(overrides);
   assertChurchId(churchId);
   assertProvider(provider);
+  const trigger = reviewedTrigger(requestedTrigger);
+  if (trigger === 'setup_review') assertSetupReviewScope({ provider, batchId });
 
   const pre = await loadPreconditions({ churchId, provider, batchId, deps });
+  if (trigger === 'setup_review') assertSetupReviewAuthority(pre.authorityState);
   assertPeopleSyncEnabled(pre.settings);
   const reviewedBatch = batchId === null ? pre.batches[0]
     : pre.batches.find((candidate) => String(candidate.id) === String(batchId));
@@ -1424,7 +1488,7 @@ async function previewLinkCorrections({
   const reviewBatches = effectiveManualReviewBatches(pre.batches, provider, batchId);
   const reviewSourceSet = isIntegrationReview(provider, batchId) ? integrationSourceSetFor(reviewBatches) : null;
   const acquired = await acquirePipelineState(pipelineInputFromPreconditions(pre, {
-    churchId, provider, batchId, trigger: 'manual', mode: 'full', watermark: undefined,
+    churchId, provider, batchId, trigger, mode: 'full', watermark: undefined,
     authoritative: true, activeAuthority: provider, batches: reviewBatches, signal,
   }));
   const sourceContext = reviewedSourceContext(
@@ -1634,7 +1698,7 @@ function reviewTokenErrorMessage(code) {
 // apply transaction; only finishRun remains after it returns.
 async function applyReviewed({
   churchId, provider, batchId = null, reviewToken, selections = {}, userId, onCriticalCommit = null,
-  operationKind: requestedOperationKind, signal,
+  operationKind: requestedOperationKind, reviewTrigger: requestedReviewTrigger, signal,
 } = {}, overrides = {}) {
   const deps = mergeDeps(overrides);
   assertChurchId(churchId);
@@ -1642,6 +1706,12 @@ async function applyReviewed({
   if (requestedOperationKind !== undefined && !['people_sync', 'authority_switch'].includes(requestedOperationKind)) {
     throw new OrchestratorError('SYNC_REVIEW_INVALID', 'This sync operation is invalid.', 400);
   }
+  const reviewTrigger = reviewedTrigger(requestedReviewTrigger);
+  const isSetupReview = reviewTrigger === 'setup_review';
+  if (isSetupReview && requestedOperationKind === 'authority_switch') {
+    throw new OrchestratorError('SYNC_REVIEW_INVALID', 'A setup review is not an authority switch.', 400);
+  }
+  if (isSetupReview) assertSetupReviewScope({ provider, batchId });
   if (typeof reviewToken !== 'string' || reviewToken.length === 0) {
     throw new OrchestratorError('SYNC_REVIEW_INVALID', 'A review token is required', 400);
   }
@@ -1651,8 +1721,10 @@ async function applyReviewed({
   const householdChoices = selections?.householdChoices === undefined ? {} : selections.householdChoices;
 
   const pre = await loadPreconditions({ churchId, provider, batchId, deps });
+  if (isSetupReview) assertSetupReviewAuthority(pre.authorityState);
   const connectionExpectation = connectionExpectationFor(provider, pre.connectionGeneration);
-  const isAuthoritySwitch = requestedOperationKind !== 'people_sync' && batchId === null && pre.authorityState.pending === provider;
+  const isAuthoritySwitch = !isSetupReview && requestedOperationKind !== 'people_sync' && batchId === null &&
+    pre.authorityState.pending === provider;
   if (requestedOperationKind === 'authority_switch' && !isAuthoritySwitch) {
     throw new OrchestratorError('SYNC_REVIEW_INVALID', 'There is no matching pending authority switch.', 400);
   }
@@ -1680,7 +1752,7 @@ async function applyReviewed({
     : null;
   const authoritative = true;
   const activeAuthority = provider;
-  const trigger = isAuthoritySwitch ? 'authority_switch' : 'manual';
+  const trigger = isAuthoritySwitch ? 'authority_switch' : reviewTrigger;
   const authorityExpectation = {
     active: pre.authorityState.active,
     pending: pre.authorityState.pending,
@@ -1751,10 +1823,11 @@ async function applyReviewed({
       throw new OrchestratorError(verification.code, reviewTokenErrorMessage(verification.code), reviewTokenErrorStatus(verification.code));
     }
 
+    const notFoundContext = notFoundContextFor(body);
     try {
-      deps.validateSelections(body.plan, selections);
+      deps.validateSelections(body.plan, selections, notFoundContext);
     } catch (selectionErr) {
-      throw new OrchestratorError('SYNC_SELECTIONS_INVALID', selectionErr.message, 400);
+      throw selectionsError(selectionErr);
     }
 
     // 8. apply — the last step that may still cause this run to be
@@ -1778,6 +1851,7 @@ async function applyReviewed({
       batchConfigurationExpectation,
       connectionExpectation,
       requireConnection: true,
+      notFoundContext,
     });
   } catch (err) {
     const transactionalCodes = new Set([

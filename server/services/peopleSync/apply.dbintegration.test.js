@@ -2301,3 +2301,116 @@ test('result counts reconcile with the plan\'s own bucket sizes for a straightfo
     assert.equal(result.skipped, 0);
   });
 });
+
+// ─── Not-found decisions (turn-on / setup review) ───────────────────────────
+
+async function notFoundSetupPlan(churchId, { reviewTrigger = 'setup_review' } = {}) {
+  await setAuthority(churchId, 'planning_center');
+  const familyId = await seedFamily(churchId, 'Local Household');
+  const ids = {
+    link: await seedIndividual(churchId, { firstName: 'Lina', lastName: 'Link', familyId }),
+    archive: await seedIndividual(churchId, { firstName: 'Archie', lastName: 'Gone', familyId }),
+    visitor: await seedIndividual(churchId, { firstName: 'Vic', lastName: 'Visitor', familyId }),
+  };
+  const localPeople = Object.values(ids).map((id) => ({ id, peopleType: 'regular', isActive: true, isChild: false, familyId }));
+  const rows = await Database.query('SELECT id, first_name, last_name FROM individuals WHERE church_id = ? ORDER BY id', [churchId]);
+  for (const local of localPeople) {
+    const row = rows.find((candidate) => Number(candidate.id) === local.id);
+    Object.assign(local, { firstName: row.first_name, lastName: row.last_name });
+  }
+  const plan = emptyPlan({
+    provider: 'planning_center',
+    snapshot: { fetchedAt: '2026-12-01T00:00:00Z', mode: 'full', complete: true },
+    ...(reviewTrigger ? { reviewTrigger } : {}),
+    unmatchedLocalRegulars: Object.values(ids).map((individualId) => ({
+      id: `unmatchedLocalRegulars:${individualId}`, individualId, group: 'not_in_pco', externalPersonId: null,
+    })),
+  });
+  plan.reviewContext = buildReviewContext({
+    plan, localPeople, localFamilies: [{ id: familyId, familyName: 'Local Household' }], personLinks: [],
+  });
+  const selections = {
+    decisionContractVersion: 2,
+    identityDecisions: {},
+    notFoundDecisions: {
+      [ids.link]: { action: 'link', externalPersonId: 'pco-lina' },
+      [ids.archive]: { action: 'archive' },
+      [ids.visitor]: { action: 'keep_visitor' },
+    },
+  };
+  return { ids, plan, selections };
+}
+
+async function individualState(churchId, id) {
+  const [row] = await Database.query(
+    'SELECT is_active, people_type, planning_center_id FROM individuals WHERE church_id = ? AND id = ?', [churchId, id]
+  );
+  return [!!row.is_active, row.people_type, row.planning_center_id];
+}
+
+async function rulesConfirmed(churchId) {
+  const [row] = await Database.query('SELECT authoritative_rules_confirmed_at FROM people_sync_settings WHERE church_id = ?', [churchId]);
+  return row?.authoritative_rules_confirmed_at != null;
+}
+
+test('apply links, archives and converts to visitor per decision', async () => {
+  await withTestChurchDb(async (churchId) => {
+    const { ids, plan, selections } = await notFoundSetupPlan(churchId);
+    const result = await applyPeopleSyncPlan({
+      churchId, provider: 'planning_center', plan, selections,
+      reviewedApply: reviewedApply(churchId, 'planning_center', plan),
+      notFoundContext: { directoryExternalIds: new Set(['pco-lina']), linkedExternalIds: new Set() },
+    });
+
+    assert.deepEqual(await individualState(churchId, ids.link), [true, 'regular', 'pco-lina']);
+    assert.deepEqual(await individualState(churchId, ids.archive), [false, 'regular', null]);
+    assert.deepEqual(await individualState(churchId, ids.visitor), [true, 'local_visitor', null]);
+    const links = await Database.query(
+      'SELECT external_person_id, individual_id, link_source FROM external_person_links WHERE church_id = ?', [churchId]
+    );
+    assert.deepEqual(links.map((row) => [row.external_person_id, Number(row.individual_id), row.link_source]), [
+      ['pco-lina', ids.link, 'manual'],
+    ]);
+    assert.equal(result.linkPeople, 1);
+    assert.equal(result.archive, 1);
+    assert.equal(result.demoteToLocalVisitor, 1);
+    assert.equal(result.unmatchedLocalRegulars, 3);
+    assert.equal(await rulesConfirmed(churchId), true);
+  });
+});
+
+test('not-found decisions require a signed not-found review and a target in the stored directory', async () => {
+  await withTestChurchDb(async (churchId) => {
+    const unsigned = await notFoundSetupPlan(churchId, { reviewTrigger: null });
+    await assert.rejects(
+      applyPeopleSyncPlan({
+        churchId, provider: 'planning_center', plan: unsigned.plan, selections: unsigned.selections,
+        reviewedApply: reviewedApply(churchId, 'planning_center', unsigned.plan),
+        notFoundContext: { directoryExternalIds: new Set(['pco-lina']) },
+      }),
+      (error) => error.code === 'SYNC_REVIEW_INVALID'
+    );
+    // Without the plan's own directory read, the stored directory is the fallback.
+    unsigned.plan.reviewTrigger = 'setup_review';
+    await assert.rejects(
+      applyPeopleSyncPlan({
+        churchId, provider: 'planning_center', plan: unsigned.plan, selections: unsigned.selections,
+        reviewedApply: reviewedApply(churchId, 'planning_center', unsigned.plan),
+      }),
+      (error) => error.code === 'SYNC_PLAN_STALE' && /directory/i.test(error.message)
+    );
+    assert.equal(await rulesConfirmed(churchId), false);
+    assert.deepEqual(await individualState(churchId, unsigned.ids.archive), [true, 'regular', null]);
+
+    await Database.query(
+      `INSERT INTO planning_center_directory (church_id, external_person_id, first_name, last_name, fetched_at)
+       VALUES (?, 'pco-lina', 'Lina', 'Link', '2026-12-01T00:00:00Z')`, [churchId]
+    );
+    await applyPeopleSyncPlan({
+      churchId, provider: 'planning_center', plan: unsigned.plan, selections: unsigned.selections,
+      reviewedApply: reviewedApply(churchId, 'planning_center', unsigned.plan),
+    });
+    assert.deepEqual(await individualState(churchId, unsigned.ids.link), [true, 'regular', 'pco-lina']);
+    assert.equal(await rulesConfirmed(churchId), true);
+  });
+});

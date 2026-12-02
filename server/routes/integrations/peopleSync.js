@@ -259,6 +259,8 @@ const RUN_ERROR_MESSAGES = {
   SYNC_REVIEW_ALREADY_APPLIED: 'The review had already been applied.',
   SYNC_PLAN_STALE: 'The reviewed plan was out of date.',
   SYNC_SELECTIONS_INVALID: 'The submitted selections were invalid.',
+  SYNC_NOT_FOUND_UNDECIDED: 'A regular not found in Planning Center was left without a decision.',
+  SYNC_SETUP_REVIEW_SCOPE: 'The setup review covers every list and cannot run for one batch.',
   SYNC_BATCH_REQUIRED: 'A batch was required for this run.',
   SYNC_AUTHORITY_MISMATCH: 'The provider was not the active people-sync authority for this church.',
   SYNC_PAUSED: 'People sync is paused for this church.',

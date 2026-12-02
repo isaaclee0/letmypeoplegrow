@@ -5,6 +5,7 @@ const logger = require('../../config/logger');
 const { requireRole } = require('../../middleware/auth');
 const { ensureChurchIsolation } = require('../../middleware/churchIsolation');
 const orchestrator = require('../../services/peopleSync/orchestrator');
+const authority = require('../../services/peopleSync/authority');
 const { createReviewJobs } = require('../../services/planningCenter/reviewJobs');
 const { DEFAULT_ROUTE_TIMEOUT_MS, RouteTimeoutError, withTimeout } = require('./routeTimeout');
 
@@ -16,6 +17,7 @@ const defaultDeps = {
   previewLinkCorrections: orchestrator.previewLinkCorrections,
   previewHouseholdChoices: orchestrator.previewHouseholdChoices,
   applyReviewed: orchestrator.applyReviewed,
+  getAuthority: authority.getAuthority,
 };
 
 function isPlainObject(value) {
@@ -25,6 +27,22 @@ function isPlainObject(value) {
 function parseBatchId(raw) {
   const id = Number(raw);
   return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+// The setup review ("Not found in Planning Center") is previewed, corrected
+// and applied through the ordinary integration endpoints. The client echoes
+// reviewTrigger: 'setup_review' so the server rebuilds the same signed plan.
+// Returns { trigger } (possibly undefined), or { error } for a bad request.
+function parseReviewTrigger(body, integrationScope) {
+  const value = body?.reviewTrigger;
+  if (value === undefined || value === null) return {};
+  if (value !== 'setup_review') {
+    return { error: { status: 400, body: { error: 'Unsupported review trigger.', code: 'SYNC_TRIGGER_INVALID' } } };
+  }
+  if (!integrationScope) {
+    return { error: { status: 400, body: { error: 'The setup review covers every list, so it cannot run for one batch.', code: 'SYNC_SETUP_REVIEW_SCOPE' } } };
+  }
+  return { trigger: value };
 }
 
 function respondWithError(res, error, label) {
@@ -98,6 +116,37 @@ function createPlanningCenterPeopleSyncRouter(overrides = {}) {
     });
   });
 
+  // Starts the standalone "Not found in Planning Center" setup review: a full
+  // integration-scope review & sync that also lists every unlinked active
+  // regular for a required decision. Same 202 + GET /sync/jobs/:id polling as
+  // GET /sync/plan?background=1 (or a direct 200 without background=1).
+  router.post('/setup-review', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (req.body?.batchId !== undefined && req.body.batchId !== null) {
+      return res.status(400).json({
+        error: 'The setup review covers every list, so it cannot run for one batch.',
+        code: 'SYNC_SETUP_REVIEW_SCOPE',
+      });
+    }
+    try {
+      const state = await deps.getAuthority(req.user.church_id);
+      if (state?.active !== PROVIDER) {
+        return res.status(409).json({
+          error: 'Planning Center is not the active people source for this church.',
+          code: 'SYNC_AUTHORITY_MISMATCH',
+        });
+      }
+    } catch (error) {
+      return respondWithError(res, error, 'planning-center setup-review');
+    }
+    return runOperation(req, res, 'buildReview', {
+      churchId: req.user.church_id,
+      provider: PROVIDER,
+      batchId: null,
+      trigger: 'setup_review',
+    });
+  });
+
   router.post(['/sync/preview-link-corrections', '/sync-batches/:id/preview-link-corrections'], async (req, res) => {
     const integrationScope = req.params.id === undefined;
     const batchId = integrationScope ? null : parseBatchId(req.params.id);
@@ -117,12 +166,15 @@ function createPlanningCenterPeopleSyncRouter(overrides = {}) {
         code: 'SYNC_SELECTIONS_INVALID',
       });
     }
+    const reviewTrigger = parseReviewTrigger(req.body, integrationScope);
+    if (reviewTrigger.error) return res.status(reviewTrigger.error.status).json(reviewTrigger.error.body);
     return runOperation(req, res, 'previewLinkCorrections', {
       churchId: req.user.church_id,
       provider: PROVIDER,
       batchId,
       baseReviewToken,
       linkCorrections: req.body.linkCorrections,
+      ...(reviewTrigger.trigger ? { trigger: reviewTrigger.trigger } : {}),
     });
   });
 
@@ -135,9 +187,12 @@ function createPlanningCenterPeopleSyncRouter(overrides = {}) {
     if (!isPlainObject(req.body?.householdChoices)) {
       return res.status(400).json({ error: 'Household choices must be an object.', code: 'SYNC_SELECTIONS_INVALID' });
     }
+    const reviewTrigger = parseReviewTrigger(req.body, integrationScope);
+    if (reviewTrigger.error) return res.status(reviewTrigger.error.status).json(reviewTrigger.error.body);
     return runOperation(req, res, 'previewHouseholdChoices', {
       churchId: req.user.church_id, provider: PROVIDER, batchId,
       baseReviewToken, householdChoices: req.body.householdChoices,
+      ...(reviewTrigger.trigger ? { trigger: reviewTrigger.trigger } : {}),
     });
   });
 
@@ -152,11 +207,14 @@ function createPlanningCenterPeopleSyncRouter(overrides = {}) {
         code: 'SYNC_REVIEW_TOKEN_REQUIRED',
       });
     }
+    const reviewTrigger = parseReviewTrigger(req.body, integrationScope);
+    if (reviewTrigger.error) return res.status(reviewTrigger.error.status).json(reviewTrigger.error.body);
     return runOperation(req, res, 'applyReviewed', {
       churchId: req.user.church_id,
       provider: PROVIDER,
       batchId,
       ...(integrationScope ? { operationKind: 'people_sync' } : {}),
+      ...(reviewTrigger.trigger ? { reviewTrigger: reviewTrigger.trigger } : {}),
       reviewToken,
       selections: req.body?.selections || {},
       userId: req.user.id,

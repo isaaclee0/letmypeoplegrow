@@ -15,6 +15,7 @@ const {
   validateDestructiveSelections,
   validateIdentityDecisions,
 } = require('./identityDecisions');
+const { validateNotFoundDecisions } = require('./notFoundDecisions');
 
 const PROVIDERS = new Set(['planning_center', 'elvanto']);
 const PEOPLE_TYPES = new Set(['regular', 'local_visitor', 'traveller_visitor']);
@@ -262,9 +263,37 @@ function validateLegacySelections(plan, selections = {}) {
   };
 }
 
-function validateSelections(plan, selections = {}) {
-  if (!plan || typeof plan !== 'object') throw new Error('A plan is required to validate selections against');
-  validateHouseholdChoiceSelections(plan, selections);
+// People and PCO identities a match decision in this same apply already
+// links or creates, so a not-found decision can never claim them again.
+function identityClaims(plan, accepted) {
+  const links = accepted.contractVersion === 2
+    ? accepted.linkActions
+    : [...asArray(plan.linkPeople).filter((a) => !a.reviewRequired), ...accepted.acceptedLinks];
+  const creates = accepted.contractVersion === 2
+    ? [...accepted.createExternalIds]
+    : asArray(plan.addPeople).map((a) => a.externalPersonId).filter((id) => !accepted.skipExternalPersonIds.has(id));
+  return {
+    claimedIndividualIds: new Set(links.map((a) => a.individualId)),
+    claimedExternalIds: new Set([...links.map((a) => a.externalPersonId), ...creates]),
+  };
+}
+
+// notFoundContext carries what the pure plan cannot: the PCO directory read
+// this plan was built from, and every PCO person already linked after this
+// review's corrections (see orchestrator.notFoundContextFor).
+function withNotFoundDecisions(plan, selections, accepted, notFoundContext = {}) {
+  const context = notFoundContext || {};
+  return {
+    ...accepted,
+    notFoundDecisions: validateNotFoundDecisions(plan, selections, {
+      ...identityClaims(plan, accepted),
+      linkedExternalIds: context.linkedExternalIds,
+      directoryExternalIds: context.directoryExternalIds,
+    }),
+  };
+}
+
+function validateDecisionsWithoutNotFound(plan, selections) {
   if (plan?.reviewContext?.version === 2) {
     if (selections?.decisionContractVersion !== 2) {
       throw new Error('A signed version 2 plan requires decision contract version 2 selections');
@@ -285,6 +314,12 @@ function validateSelections(plan, selections = {}) {
     throw new Error('Identity decisions require decision contract version 2');
   }
   return validateLegacySelections(plan, selections);
+}
+
+function validateSelections(plan, selections = {}, notFoundContext = {}) {
+  if (!plan || typeof plan !== 'object') throw new Error('A plan is required to validate selections against');
+  validateHouseholdChoiceSelections(plan, selections);
+  return withNotFoundDecisions(plan, selections, validateDecisionsWithoutNotFound(plan, selections), notFoundContext);
 }
 
 function collectTouchedIndividualIds(plan, acceptedArchiveIndividualIds) {
@@ -364,6 +399,77 @@ async function outsideSourceLinksWithConnection(conn, { churchId, provider, plan
     if (linkRequired) links.push({ externalPersonId, individualId, linkSource: 'manual' });
   }
   return links;
+}
+
+// A plan carries not-found rows only for a Planning Center turn-on or setup
+// review; decisions on them are honoured only inside that signed apply.
+function isNotFoundReview({ provider, plan, reviewedApply, activateAuthority }) {
+  return provider === 'planning_center' && plan.authoritative === true && !!reviewedApply &&
+    (activateAuthority === true || plan.reviewTrigger === 'setup_review');
+}
+
+// Rechecks every not-found decision against the database after this apply's
+// link corrections: the person must still be an active, unlinked regular and
+// a link target must still be unlinked and in the PCO directory. Falls back
+// to the stored directory only when the caller did not pass the directory
+// read the plan was built from.
+async function notFoundDecisionEffectsWithConnection(conn, {
+  churchId, provider, plan, accepted, reviewedApply, activateAuthority, notFoundContext,
+}) {
+  const effects = { links: [], archiveIds: [], visitorIds: [] };
+  const decisions = accepted.notFoundDecisions;
+  if (!decisions || decisions.size === 0) return effects;
+  if (!isNotFoundReview({ provider, plan, reviewedApply, activateAuthority })) {
+    throw reviewedApplyError('SYNC_REVIEW_INVALID', 'Not-found decisions require a signed Planning Center turn-on or setup review.', 400);
+  }
+  if (!activateAuthority) {
+    const state = await authority.getAuthorityWithConnection(conn, churchId);
+    if (state.active !== 'planning_center') {
+      throw reviewedApplyError('SYNC_PLAN_STALE', 'Planning Center is no longer the active people source.');
+    }
+  }
+  const directoryIds = notFoundContext?.directoryExternalIds == null ? null : new Set(notFoundContext.directoryExternalIds);
+  for (const [individualId, decision] of decisions) {
+    const [person] = await conn.query(
+      'SELECT is_active, people_type, planning_center_id FROM individuals WHERE church_id = ? AND id = ?',
+      [churchId, individualId]
+    );
+    const ownLinks = await conn.query(
+      'SELECT 1 FROM external_person_links WHERE church_id = ? AND provider = ? AND individual_id = ? LIMIT 1',
+      [churchId, provider, individualId]
+    );
+    if (!person || !person.is_active || person.people_type !== 'regular' || ownLinks.length ||
+        (person.planning_center_id != null && String(person.planning_center_id).trim() !== '')) {
+      throw reviewedApplyError('SYNC_PLAN_STALE', 'A person in the not-found step changed after this review was built. Refresh the review.');
+    }
+    if (decision.action === 'archive') effects.archiveIds.push(individualId);
+    else if (decision.action === 'keep_visitor') effects.visitorIds.push(individualId);
+    else {
+      const { externalPersonId } = decision;
+      const targetLinks = await conn.query(
+        'SELECT 1 FROM external_person_links WHERE church_id = ? AND provider = ? AND external_person_id = ? LIMIT 1',
+        [churchId, provider, externalPersonId]
+      );
+      const targetOwners = await conn.query(
+        'SELECT 1 FROM individuals WHERE church_id = ? AND planning_center_id = ? LIMIT 1',
+        [churchId, externalPersonId]
+      );
+      if (targetLinks.length || targetOwners.length) {
+        throw reviewedApplyError('SYNC_PLAN_STALE', `Planning Center person ${externalPersonId} was linked to someone else after this review was built.`);
+      }
+      const inDirectory = directoryIds !== null
+        ? directoryIds.has(externalPersonId)
+        : (await conn.query(
+          'SELECT 1 FROM planning_center_directory WHERE church_id = ? AND external_person_id = ? LIMIT 1',
+          [churchId, externalPersonId]
+        )).length > 0;
+      if (!inDirectory) {
+        throw reviewedApplyError('SYNC_PLAN_STALE', `Planning Center person ${externalPersonId} is not in the Planning Center directory. Refresh and try again.`);
+      }
+      effects.links.push({ externalPersonId, individualId, linkSource: 'manual' });
+    }
+  }
+  return effects;
 }
 
 function planWithResolvedHeldGatherings(plan, accepted) {
@@ -520,6 +626,7 @@ async function applyPeopleSyncPlan({
   requireConnection = false,
   allowedMutationBuckets = null,
   markLinksSeen = true,
+  notFoundContext = null,
   ...unsupportedInput
 }) {
   assertProvider(provider);
@@ -617,10 +724,10 @@ async function applyPeopleSyncPlan({
       reviewedVerification = verification;
     }
     const accepted = reviewedApply
-      ? validateSelections(plan, selections)
-      : selections && Object.hasOwn(selections, 'decisionContractVersion')
+      ? validateSelections(plan, selections, notFoundContext)
+      : withNotFoundDecisions(plan, selections, selections && Object.hasOwn(selections, 'decisionContractVersion')
         ? validateIdentityDecisions(plan, selections)
-        : validateLegacySelections(plan, selections);
+        : validateLegacySelections(plan, selections), notFoundContext);
     if (reviewedApply) {
       await claimReviewedApplyWithConnection(conn, {
         churchId,
@@ -659,6 +766,10 @@ async function applyPeopleSyncPlan({
         userId,
       });
     }
+    // After corrections, so a link target freed by this review counts as free.
+    const notFound = await notFoundDecisionEffectsWithConnection(conn, {
+      churchId, provider, plan, accepted, reviewedApply, activateAuthority, notFoundContext,
+    });
 
     // 1. Person links: auto-approved matches plus reviewer-accepted
     // ambiguous/visitor choices. Must run before addPeople/archive/etc so an
@@ -668,7 +779,9 @@ async function applyPeopleSyncPlan({
     const identityLinks = accepted.contractVersion === 2
       ? accepted.linkActions
       : [...asArray(plan.linkPeople).filter((a) => !a.reviewRequired), ...accepted.acceptedLinks];
-    const linkActions = [...identityLinks, ...outsideSourceLinks];
+    // Not-found links take the identity-link path: audited link row,
+    // planning_center_id, cleared holds and resolved pending observations.
+    const linkActions = [...identityLinks, ...outsideSourceLinks, ...notFound.links];
     for (const action of linkActions) {
       await linkRepository.upsertPersonLinkWithConnection(conn, {
         churchId, provider, externalPersonId: action.externalPersonId,
@@ -874,6 +987,13 @@ async function applyPeopleSyncPlan({
       );
       result.demoteToLocalVisitor++;
     }
+    for (const individualId of notFound.visitorIds) {
+      await conn.query(
+        `UPDATE individuals SET people_type = 'local_visitor', updated_at = datetime('now') WHERE id = ? AND church_id = ?`,
+        [individualId, churchId]
+      );
+      result.demoteToLocalVisitor++;
+    }
 
     // 7. Archive: plan-driven (lifecycle/presence based) plus any extra
     // individuals the reviewer explicitly chose to archive instead of
@@ -895,6 +1015,13 @@ async function applyPeopleSyncPlan({
     }
     for (const individualId of accepted.acceptedArchiveIndividualIds) {
       if (reviewedPlanArchiveIndividualIds.has(individualId)) continue;
+      await conn.query(
+        `UPDATE individuals SET is_active = 0, updated_at = datetime('now') WHERE id = ? AND church_id = ?`,
+        [individualId, churchId]
+      );
+      result.archive++;
+    }
+    for (const individualId of notFound.archiveIds) {
       await conn.query(
         `UPDATE individuals SET is_active = 0, updated_at = datetime('now') WHERE id = ? AND church_id = ?`,
         [individualId, churchId]
@@ -1066,6 +1193,22 @@ async function applyPeopleSyncPlan({
     // person/link/family/gathering mutation above rolls back with it.
     if (activateAuthority) {
       await authority.commitAuthoritySwitchWithConnection(conn, churchId, provider, authorityPreviewId);
+    }
+
+    // A complete Planning Center turn-on or setup review confirms the
+    // authoritative rules in this same transaction. Validation above already
+    // rejected any undecided row; recount so the marker can never be set over
+    // one. An empty not-found list still confirms (the one-click case).
+    if (isNotFoundReview({ provider, plan, reviewedApply, activateAuthority })) {
+      const rows = asArray(plan.unmatchedLocalRegulars);
+      const { claimedIndividualIds } = identityClaims(plan, accepted);
+      const resolved = rows.filter((row) => accepted.notFoundDecisions.has(row.individualId) ||
+        claimedIndividualIds.has(row.individualId)).length;
+      if (resolved !== rows.length) {
+        throw reviewedApplyError('SYNC_SELECTIONS_INVALID', 'Every regular not found in Planning Center needs a decision.', 400);
+      }
+      result.unmatchedLocalRegulars = resolved;
+      await authority.confirmAuthoritativeRules(churchId, conn);
     }
 
     return result;

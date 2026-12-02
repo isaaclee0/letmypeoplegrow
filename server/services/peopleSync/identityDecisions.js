@@ -38,7 +38,13 @@ function validateDestructiveSelections(plan, selections, claimedIndividualIds = 
     }
     const inAmbiguousCandidates = asArray(plan.ambiguousPeople)
       .some((action) => (action.candidateIndividualIds || []).includes(individualId));
-    if (!plannedArchiveIds.has(individualId) && !unmatchedLocalIds.has(individualId) && !inAmbiguousCandidates) {
+    // Regulars not found in Planning Center are archived only through their
+    // required notFoundDecisions entry (notFoundDecisions.js), so one person
+    // can never be archived by two selections.
+    if (unmatchedLocalIds.has(individualId)) {
+      throw new Error(`Use notFoundDecisions to archive a regular not found in Planning Center: ${individualId}`);
+    }
+    if (!plannedArchiveIds.has(individualId) && !inAmbiguousCandidates) {
       throw new Error(`Cannot archive an individual not surfaced for review in this plan: ${individualId}`);
     }
     if (claimedIndividualIds.has(individualId)) {

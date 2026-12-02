@@ -74,6 +74,7 @@ const deferAll = (review) => ({
   decisionContractVersion: 2,
   identityDecisions: Object.fromEntries(Object.keys(review.plan.reviewContext.identities).map((id) => [id, { outcome: 'defer' }])),
 });
+const decideAll = (review, notFoundDecisions) => ({ ...deferAll(review), notFoundDecisions });
 
 test('turn-on reads the full directory and classifies every unlinked active regular', async () => withTestChurchDb(async (churchId) => {
   const { deps } = await fixture(churchId, { authorityProvider: 'none' });
@@ -100,7 +101,7 @@ test('a turn-on review carrying not-found rows still verifies and applies agains
   assert.equal(review.plan.unmatchedLocalRegulars.length, 2);
   const applied = await orchestrator.applyReviewed({
     churchId, provider: 'planning_center', batchId: null, reviewToken: review.reviewToken,
-    operationKind: 'authority_switch', selections: deferAll(review),
+    operationKind: 'authority_switch', selections: decideAll(review, { 1: { action: 'archive' }, 2: { action: 'keep_visitor' } }),
   }, deps);
   assert.equal(applied.status, 'applied');
   assert.deepEqual(await authority.getAuthority(churchId), { active: 'planning_center', pending: null });
@@ -123,7 +124,7 @@ test('draft-only lists at authority_switch still classify an off-list directory 
   // The same draft promotion and directory read reproduce the signed plan at apply.
   const applied = await orchestrator.applyReviewed({
     churchId, provider: 'planning_center', batchId: null, reviewToken: review.reviewToken,
-    operationKind: 'authority_switch', selections: deferAll(review),
+    operationKind: 'authority_switch', selections: decideAll(review, { 1: { action: 'archive' }, 2: { action: 'archive' } }),
   }, counted);
   assert.equal(applied.status, 'applied');
   assert.equal(directoryReads, 2);
@@ -163,4 +164,162 @@ test('a stored "not this person" exclusion keeps a turn-on row out of the off-li
   await Database.query("INSERT INTO people_sync_match_exclusions(church_id,provider,external_person_id,individual_id) VALUES(?,'planning_center','nora',1)", [churchId]);
   const review = await orchestrator.previewAuthoritySwitch({ churchId, provider: 'planning_center' }, deps);
   assert.deepEqual(review.plan.unmatchedLocalRegulars, [notFoundRow(1), notFoundRow(2)]);
+}));
+
+// ─── Task 7: not-found decisions ────────────────────────────────────────────
+
+function addDirectoryPerson(directory, id, firstName, lastName) {
+  const person = pcoPerson(id, firstName, lastName);
+  directory.people.push(person);
+  directory.memberExternalIds.push(id);
+  directory.families.push({ id: person.familyId, name: `${lastName} Household`, memberExternalIds: [id] });
+}
+
+async function marker(churchId) {
+  return (await authority.getPeopleSyncPolicy(churchId)).authoritativeRulesConfirmed;
+}
+
+async function person(churchId, id) {
+  const [row] = await Database.query(
+    'SELECT is_active, people_type, planning_center_id FROM individuals WHERE church_id = ? AND id = ?', [churchId, id]
+  );
+  return { isActive: !!row.is_active, peopleType: row.people_type, planningCenterId: row.planning_center_id };
+}
+
+async function linkOf(churchId, externalPersonId) {
+  const rows = await Database.query(
+    "SELECT individual_id, link_source FROM external_person_links WHERE church_id = ? AND provider = 'planning_center' AND external_person_id = ?",
+    [churchId, externalPersonId]
+  );
+  return rows.map((row) => [Number(row.individual_id), row.link_source]);
+}
+
+const setupApply = (churchId, review, selections, extra = {}) => ({
+  churchId, provider: 'planning_center', batchId: null, reviewToken: review.reviewToken,
+  operationKind: 'people_sync', reviewTrigger: 'setup_review', selections, ...extra,
+});
+
+test('apply confirms authoritative rules after a setup review', async () => withTestChurchDb(async (churchId) => {
+  const { deps, directory } = await fixture(churchId, { withMia: false });
+  addDirectoryPerson(directory, 'gustav', 'Gustav', 'Gone');
+  assert.equal(await marker(churchId), false);
+  const review = await orchestrator.buildReview({ churchId, provider: 'planning_center', batchId: null, trigger: 'setup_review' }, deps);
+  assert.deepEqual(review.plan.unmatchedLocalRegulars, [offListRow(1, 'nora'), notFoundRow(2)]);
+  const selections = decideAll(review, { 1: { action: 'archive' }, 2: { action: 'link', externalPersonId: 'gustav' } });
+
+  // A setup-review token only verifies against a plan rebuilt with the setup trigger.
+  await assert.rejects(
+    orchestrator.applyReviewed({ ...setupApply(churchId, review, selections), reviewTrigger: undefined }, deps),
+    (error) => error.code === 'SYNC_PLAN_STALE'
+  );
+
+  const applied = await orchestrator.applyReviewed(setupApply(churchId, review, selections), deps);
+  assert.equal(applied.status, 'applied');
+  assert.equal(await marker(churchId), true);
+  assert.deepEqual(await person(churchId, 1), { isActive: false, peopleType: 'regular', planningCenterId: null });
+  assert.deepEqual(await person(churchId, 2), { isActive: true, peopleType: 'regular', planningCenterId: 'gustav' });
+  assert.deepEqual(await linkOf(churchId, 'gustav'), [[2, 'manual']]);
+  const [run] = await runRepository.listRecentRuns(churchId, 'planning_center');
+  assert.equal(run.trigger, 'setup_review');
+  assert.equal(run.status, 'applied');
+  assert.equal(run.counts.unmatchedLocalRegulars, 0);
+}));
+
+test('setup review keep-as-visitor converts the regular and an empty not-found list still confirms', async () => withTestChurchDb(async (churchId) => {
+  const { deps } = await fixture(churchId, { withMia: false });
+  const first = await orchestrator.buildReview({ churchId, provider: 'planning_center', batchId: null, trigger: 'setup_review' }, deps);
+  await orchestrator.applyReviewed(setupApply(churchId, first,
+    decideAll(first, { 1: { action: 'keep_visitor' }, 2: { action: 'keep_visitor' } })), deps);
+  assert.deepEqual(await person(churchId, 1), { isActive: true, peopleType: 'local_visitor', planningCenterId: null });
+  assert.deepEqual(await person(churchId, 2), { isActive: true, peopleType: 'local_visitor', planningCenterId: null });
+  assert.equal(await marker(churchId), true);
+
+  // The one-click case: nothing left to decide, the apply still confirms.
+  await authority.clearAuthoritativeRules(churchId);
+  const second = await orchestrator.buildReview({ churchId, provider: 'planning_center', batchId: null, trigger: 'setup_review' }, deps);
+  assert.deepEqual(second.plan.unmatchedLocalRegulars, []);
+  const applied = await orchestrator.applyReviewed(setupApply(churchId, second, deferAll(second)), deps);
+  assert.equal(applied.status, 'applied');
+  assert.equal(await marker(churchId), true);
+}));
+
+test('stale review is rejected when a target was linked after the plan was signed', async () => withTestChurchDb(async (churchId) => {
+  const { deps, directory } = await fixture(churchId, { withMia: false });
+  addDirectoryPerson(directory, 'gustav', 'Gustav', 'Gone');
+  const review = await orchestrator.buildReview({ churchId, provider: 'planning_center', batchId: null, trigger: 'setup_review' }, deps);
+  // Someone links the chosen PCO person to another local person after signing.
+  await Database.query("INSERT INTO external_person_links(church_id,provider,external_person_id,individual_id,link_source) VALUES(?,'planning_center','gustav',3,'manual')", [churchId]);
+  await assert.rejects(
+    orchestrator.applyReviewed(setupApply(churchId, review,
+      decideAll(review, { 1: { action: 'archive' }, 2: { action: 'link', externalPersonId: 'gustav' } })), deps),
+    (error) => error.code === 'SYNC_PLAN_STALE' && error.status === 409
+  );
+  assert.equal(await marker(churchId), false);
+  assert.deepEqual(await person(churchId, 1), { isActive: true, peopleType: 'regular', planningCenterId: null });
+  assert.deepEqual(await linkOf(churchId, 'gustav'), [[3, 'manual']]);
+}));
+
+test('turn-on rejects undecided rows, then applies the decisions and confirms the rules in the same apply', async () => withTestChurchDb(async (churchId) => {
+  const { deps } = await fixture(churchId, { authorityProvider: 'none', withMia: false });
+  const review = await orchestrator.previewAuthoritySwitch({ churchId, provider: 'planning_center' }, deps);
+  const input = (selections) => ({
+    churchId, provider: 'planning_center', batchId: null, reviewToken: review.reviewToken, operationKind: 'authority_switch', selections,
+  });
+  await assert.rejects(
+    orchestrator.applyReviewed(input(decideAll(review, { 1: { action: 'archive' } })), deps),
+    (error) => error.code === 'SYNC_NOT_FOUND_UNDECIDED' && error.status === 400 && /needs a decision/.test(error.message)
+  );
+  await assert.rejects(
+    orchestrator.applyReviewed(input(decideAll(review, { 1: { action: 'link', externalPersonId: 'nora' }, 2: { action: 'archive' } })), deps),
+    (error) => error.code === 'SYNC_SELECTIONS_INVALID' && /add them to a list/.test(error.message)
+  );
+  // The old archive selection cannot stand in for a not-found decision.
+  await assert.rejects(
+    orchestrator.applyReviewed(input({ ...decideAll(review, { 1: { action: 'archive' }, 2: { action: 'archive' } }), acceptArchiveIndividualIds: [2] }), deps),
+    (error) => error.code === 'SYNC_SELECTIONS_INVALID' && /notFoundDecisions/.test(error.message)
+  );
+  assert.deepEqual(await authority.getAuthority(churchId), { active: 'none', pending: 'planning_center' });
+  assert.equal(await marker(churchId), false);
+
+  const applied = await orchestrator.applyReviewed(input(decideAll(review, { 1: { action: 'keep_visitor' }, 2: { action: 'archive' } })), deps);
+  assert.equal(applied.status, 'applied');
+  assert.deepEqual(await authority.getAuthority(churchId), { active: 'planning_center', pending: null });
+  assert.equal(await marker(churchId), true);
+  assert.deepEqual(await person(churchId, 1), { isActive: true, peopleType: 'local_visitor', planningCenterId: null });
+  assert.deepEqual(await person(churchId, 2), { isActive: false, peopleType: 'regular', planningCenterId: null });
+}));
+
+test('a setup review correction preview rebuilds with the setup trigger and its token applies', async () => withTestChurchDb(async (churchId) => {
+  const { deps } = await fixture(churchId, { withMia: false });
+  const review = await orchestrator.buildReview({ churchId, provider: 'planning_center', batchId: null, trigger: 'setup_review' }, deps);
+  const preview = await orchestrator.previewLinkCorrections({
+    churchId, provider: 'planning_center', batchId: null, baseReviewToken: review.reviewToken, linkCorrections: {}, trigger: 'setup_review',
+  }, deps);
+  assert.deepEqual(preview.plan.unmatchedLocalRegulars, [offListRow(1, 'nora'), notFoundRow(2)]);
+  const applied = await orchestrator.applyReviewed(setupApply(churchId, preview,
+    { ...decideAll(preview, { 1: { action: 'archive' }, 2: { action: 'archive' } }), linkCorrections: {} }), deps);
+  assert.equal(applied.status, 'applied');
+  assert.equal(await marker(churchId), true);
+}));
+
+test('a setup review needs the whole-integration scope and Planning Center as the active people source', async () => withTestChurchDb(async (churchId) => {
+  const { deps } = await fixture(churchId, { authorityProvider: 'none' });
+  await assert.rejects(
+    orchestrator.buildReview({ churchId, provider: 'planning_center', batchId: null, trigger: 'setup_review' }, deps),
+    (error) => error.code === 'SYNC_AUTHORITY_MISMATCH' && error.status === 409
+  );
+  await Database.query("UPDATE people_sync_settings SET authority_provider = 'planning_center' WHERE church_id = ?", [churchId]);
+  const [batch] = await batchRepository.listBatches(churchId, 'planning_center');
+  await assert.rejects(
+    orchestrator.buildReview({ churchId, provider: 'planning_center', batchId: batch.id, trigger: 'setup_review' }, deps),
+    (error) => error.code === 'SYNC_SETUP_REVIEW_SCOPE' && error.status === 400
+  );
+  await assert.rejects(
+    orchestrator.applyReviewed({
+      churchId, provider: 'planning_center', batchId: batch.id, reviewToken: 'x.y', reviewTrigger: 'setup_review', selections: {},
+    }, deps),
+    (error) => error.code === 'SYNC_SETUP_REVIEW_SCOPE'
+  );
+  const runs = await runRepository.listRecentRuns(churchId, 'planning_center');
+  assert.deepEqual(runs, [], 'a rejected setup review never starts a run');
 }));
