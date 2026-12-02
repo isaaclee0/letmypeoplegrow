@@ -6,6 +6,8 @@
 # Backs up all SQLite database files (registry + per-church databases)
 # from the Docker volume to a local backups/ directory.
 
+set -o pipefail
+
 BACKUP_NAME=${1:-$(date +%Y%m%d_%H%M%S)}
 BACKUP_DIR="backups/backup_${BACKUP_NAME}"
 
@@ -14,8 +16,8 @@ echo "Creating database backup: $BACKUP_DIR"
 # Create backup directory
 mkdir -p "$BACKUP_DIR"
 
-# Copy the data directory from the server container
-docker cp church_attendance_server:/app/data "$BACKUP_DIR/data"
+# Keep expiring download archives out of long-lived database backups.
+docker exec church_attendance_server tar -C /app --exclude=data/deletion-exports -cf - data | tar -xf - -C "$BACKUP_DIR"
 
 if [ $? -eq 0 ]; then
     echo "Backup created successfully: $BACKUP_DIR"

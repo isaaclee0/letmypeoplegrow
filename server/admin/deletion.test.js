@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const Database = require('../config/database');
+const { backupAndDeleteChurch } = require('../services/churchDeletion');
 const { withTestChurchDb } = require('../test-helpers/testChurchDb');
 
 // Run the actual route bodies without starting the admin listener or backup jobs.
@@ -15,6 +16,7 @@ function route(method, url) {
   vm.runInNewContext(source.slice(start, end), {
     app: { [method]: (_url, callback) => { handler = callback; } },
     Database, fs, path, process, __dirname, console,
+    backupAndDeleteChurch: id => backupAndDeleteChurch(id, { sendBackup: async () => {} }),
   });
   return async (params, query = {}, body = {}) => {
     const response = { statusCode: 200, status(code) { this.statusCode = code; return this; }, json(data) { this.body = data; return this; } };

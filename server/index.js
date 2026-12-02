@@ -804,6 +804,8 @@ async function startServer() {
       console.warn('⚠️  People-sync scheduler initialization failed:', error.message);
     }
 
+    require('./services/deletionArchives').startDeletionArchiveCleanup();
+
     // Start the server
     server.listen(PORT, () => {
       console.log(`🎉 Server running on port ${PORT}`);

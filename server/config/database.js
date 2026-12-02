@@ -560,11 +560,15 @@ class Database {
     console.log('✅ SQLite registry database initialized at', path.join(dataDir, 'registry.sqlite'));
   }
 
+  static churchDatabasePath(churchId) {
+    return path.join(dataDir, 'churches', `${churchId}.sqlite`);
+  }
+
   static getChurchDb(churchId) {
     if (!churchId) throw new Error('No church ID provided');
     if (churchDbs.has(churchId)) return churchDbs.get(churchId);
 
-    const dbPath = path.join(dataDir, 'churches', `${churchId}.sqlite`);
+    const dbPath = Database.churchDatabasePath(churchId);
     const isNew = !fs.existsSync(dbPath);
     const db = new BetterSqlite3(dbPath);
     db.pragma('journal_mode = WAL');

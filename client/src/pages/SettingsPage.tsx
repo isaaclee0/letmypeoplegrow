@@ -1289,13 +1289,13 @@ const SettingsPage: React.FC = () => {
               <div>
                 <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Export All Data</h3>
                 <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
-                  Download all your data as CSV files in a ZIP archive. This includes members, families, attendance records, gatherings, and all other data.
+                  Download a ZIP of CSV files containing your organisation’s records, including people, attendance, contacts, caregivers, and settings.
                 </p>
               </div>
 
               <div className="border border-gray-200 dark:border-gray-700 rounded-lg p-6">
                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                  The export includes all tables from your database. Sensitive fields (API keys) are automatically redacted.
+                  Open the CSV files in a spreadsheet. The export excludes credentials, login codes, and internal system records.
                 </p>
                 <button
                   onClick={handleExport}
@@ -1323,7 +1323,7 @@ const SettingsPage: React.FC = () => {
                     <li>Remove all user accounts associated with this organisation</li>
                     <li>Log out all users immediately</li>
                   </ul>
-                  <p className="text-sm font-bold text-red-800 dark:text-red-300 mt-2">This cannot be recovered. Please export your data first.</p>
+                  <p className="text-sm font-bold text-red-800 dark:text-red-300 mt-2">Before deletion, we email a private download link to every active organisation admin. The ZIP is available for 30 days. Each admin needs a valid email address.</p>
                 </div>
 
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
@@ -1372,7 +1372,7 @@ const SettingsPage: React.FC = () => {
               This will permanently delete <span className="font-bold">{churchName}</span> and all its data.
             </p>
             <p className="text-sm text-red-600 dark:text-red-400 font-medium">
-              This action cannot be undone.
+              We’ll save the ZIP for 30 days and email its download link to every active organisation admin. Once the email provider accepts the message for everyone, deletion is permanent.
             </p>
           </div>
 
@@ -1388,7 +1388,7 @@ const SettingsPage: React.FC = () => {
               disabled={deleting}
               className="flex-1 inline-flex justify-center items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-red-600 hover:bg-red-700 disabled:opacity-50"
             >
-              {deleting ? 'Deleting...' : 'Yes, Delete Everything'}
+              {deleting ? 'Backing up and deleting...' : 'Email Download Link and Delete'}
             </button>
           </div>
         </div>

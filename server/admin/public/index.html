@@ -1128,7 +1128,7 @@
 
     // Delete church permanently
     async function deleteChurch(churchId) {
-      if (!confirm(`WARNING: This will permanently delete church "${churchId}" and ALL its data.\n\nThis cannot be undone. Are you sure?`)) return;
+      if (!confirm(`WARNING: This will permanently delete church "${churchId}" and ALL its data.\n\nWe will save the ZIP for 30 days and email a private download link to every active admin. Once the email provider accepts the message for everyone, deletion is permanent. Continue?`)) return;
       const confirmId = prompt(`Type the church ID to confirm deletion: ${churchId}`);
       if (confirmId !== churchId) {
         if (confirmId !== null) alert('Church ID did not match. Deletion cancelled.');

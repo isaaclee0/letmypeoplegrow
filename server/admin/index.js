@@ -21,7 +21,8 @@ const { restoreChurchDatabase, restoreRegistryDatabase } = require('../services/
 const logger = require('../config/logger');
 const platformAiSettings = require('../services/platformAiSettings');
 const platformAiModelCatalog = require('../services/platformAiModelCatalog');
-const { streamChurchExport } = require('../routes/takeout');
+const { streamChurchExport } = require('../services/churchExport');
+const { backupAndDeleteChurch } = require('../services/churchDeletion');
 const organisationReferrals = require('../services/organisationReferrals');
 
 const app = express();
@@ -652,7 +653,8 @@ app.get('/api/churches/:churchId/export', async (req, res) => {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${churchId}-export-${new Date().toISOString().split('T')[0]}.zip"`);
 
-    await streamChurchExport(churchId, res, { includeEmptyCsv: false });
+    res.setHeader('Cache-Control', 'no-store');
+    await streamChurchExport(churchId, res);
   } catch (error) {
     console.error('Export error:', error);
     if (!res.headersSent && !res.destroyed) res.status(500).json({ error: error.message });
@@ -669,40 +671,12 @@ app.delete('/api/churches/:churchId', async (req, res) => {
       return res.status(400).json({ error: 'Church ID confirmation does not match' });
     }
 
-    if (!Database.listChurches().some(church => church.church_id === churchId)) {
-      return res.status(404).json({ error: 'Organisation not found.' });
-    }
-
-    // Use the open database's actual path, not a separately reconstructed path.
-    const dbPath = Database.getChurchDb(churchId).name;
-    Database.closeChurchDb(churchId);
-    const staged = [];
-    try {
-      for (const suffix of ['', '-wal', '-shm']) {
-        const original = dbPath + suffix;
-        if (fs.existsSync(original)) {
-          const temporary = `${original}.deleting-${process.pid}-${Date.now()}`;
-          fs.renameSync(original, temporary);
-          staged.push([original, temporary]);
-        }
-      }
-      const registry = Database.getRegistryDb();
-      registry.transaction(() => {
-        registry.prepare('DELETE FROM user_lookup WHERE church_id = ?').run(churchId);
-        registry.prepare('DELETE FROM churches WHERE church_id = ?').run(churchId);
-      })();
-    } catch (error) {
-      for (const [original, temporary] of staged.reverse()) fs.renameSync(temporary, original);
-      throw error;
-    }
-    // Once unregistered, staged files cannot be reopened as a church database.
-    // Report cleanup failures honestly so they can be retried manually.
-    for (const [, temporary] of staged) fs.unlinkSync(temporary);
+    await backupAndDeleteChurch(churchId);
 
     res.json({ success: true, message: `Church ${churchId} and all data permanently deleted.` });
   } catch (error) {
     console.error('Delete church error:', error);
-    res.status(500).json({ error: error.message });
+    res.status(error.status || 500).json({ error: error.message });
   }
 });
 

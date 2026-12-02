@@ -1515,7 +1515,7 @@ export const visitorConfigAPI = {
 // Takeout API (data export + account deletion)
 export const takeoutAPI = {
   exportData: () => api.get('/takeout/export', { responseType: 'blob', timeout: 120000 }),
-  deleteChurch: (confirmChurchName: string) => api.post('/takeout/delete', { confirmChurchName }),
+  deleteChurch: (confirmChurchName: string) => api.post('/takeout/delete', { confirmChurchName }, { timeout: 120000 }),
 };
 
 export const contactsAPI = {

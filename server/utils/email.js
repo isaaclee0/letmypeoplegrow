@@ -54,6 +54,32 @@ const sendEmail = async (to, subject, htmlContent, textContent = null, options =
   }
 };
 
+// A church archive must only go to its intended recipients. Never pass it
+// through the development redirect or log a provider error containing its private link.
+async function sendChurchBackup(recipients, churchName, { url, expiresAt }, client = brevo) {
+  const redirect = process.env.DEV_EMAIL_ALLOWLIST?.split(',')[0].trim().toLowerCase();
+  if (process.env.DEV_EMAIL_ALLOWLIST && recipients.some(email => email !== redirect)) {
+    throw Object.assign(new Error('Email redirection is enabled. The backup cannot be sent to the organisation admins.'), { status: 409 });
+  }
+  const expiry = new Date(expiresAt).toUTCString();
+  const introduction = 'A request was made to permanently delete your organisation from Let My People Grow. You can download its records as a ZIP of CSV files for 30 days.';
+  const instructions = `Anyone with this link can download the export until ${expiry}. Please keep the link private.`;
+  const html = `<p>${introduction}</p><p><a href="${url}">Download your organisation’s data export</a></p><p>${instructions}</p>`;
+  const text = `${introduction}\n\n${url}\n\n${instructions}`;
+  const subject = `Organisation data export for ${churchName.replace(/[\r\n]/g, ' ')}`;
+  for (let i = 0; i < recipients.length; i += 99) {
+    const [first, ...others] = recipients.slice(i, i + 99);
+    const message = createEmailData(first, subject, html, text);
+    if (others.length) message.bcc = others.map(email => ({ email }));
+    try {
+      const response = await client.transactionalEmails.sendTransacEmail(message, { maxRetries: 0, timeoutInSeconds: 30 });
+      if (!response?.messageId) throw new Error('Missing email acknowledgement');
+    } catch {
+      throw Object.assign(new Error('The email provider did not confirm the backup for all active admins. The organisation has been kept.'), { status: 502 });
+    }
+  }
+}
+
 const sendReferralEmail = async (email, signupLink, { name, churchName }) => {
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -865,6 +891,7 @@ const sendWeeklyCaregiverDigestEmail = async (email, firstName, churchName, entr
 
 module.exports = {
   createEmailData,
+  sendChurchBackup,
   sendEmail,
   sendInvitationEmail,
   sendReferralEmail,
