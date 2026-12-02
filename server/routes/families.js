@@ -10,6 +10,7 @@ const {
   isPersonLocked,
   lockedResponse,
 } = require('../services/peopleSync/authority');
+const regularGuard = require('../services/peopleSync/regularGuard');
 const { listFamilyLinks } = require('../services/peopleSync/linkRepository');
 
 const router = express.Router();
@@ -296,6 +297,10 @@ router.post('/visitor', requireRole(['admin', 'coordinator', 'attendance_taker']
     ]);
     if (peopleEditingLocked && active !== 'none' && !['local_visitor', 'traveller_visitor'].includes(peopleType)) {
       return res.status(403).json(lockedResponse(active, 'create'));
+    }
+    if (!['local_visitor', 'traveller_visitor'].includes(peopleType)) {
+      const blocked = await regularGuard.check(req.user.church_id, 'create-regular');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
     }
 
     const payload = await Database.transaction(async (conn) => {

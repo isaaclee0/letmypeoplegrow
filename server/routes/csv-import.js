@@ -9,6 +9,7 @@ const Database = require('../config/database');
 const { verifyToken, requireRole, auditLog, requireGatheringAccess } = require('../middleware/auth');
 const { createSecurityRateLimit, sanitizeString } = require('../middleware/security');
 const { getAuthority, getPeopleSyncPolicy, lockedResponse } = require('../services/peopleSync/authority');
+const regularGuard = require('../services/peopleSync/regularGuard');
 
 // CSV upload creates regular people, so every configured people authority owns
 // this path. Existing-people updates and gathering assignment changes pass through.
@@ -20,6 +21,9 @@ async function blockImportsWhenAuthority(req, res, next) {
     if (active !== 'none' && peopleEditingLocked) {
       return res.status(403).json(lockedResponse(active, 'import'));
     }
+    // Imports create regulars; blocked under Planning Center even when editing is unlocked.
+    const blocked = await regularGuard.check(req.user.church_id, 'create-regular');
+    if (blocked) return res.status(blocked.status).json(blocked.body);
     next();
   } catch (e) { next(e); }
 }
@@ -695,6 +699,11 @@ router.put('/mass-update-type',
       return res.status(400).json({ error: 'isVisitor boolean flag is required' });
     }
 
+    const blocked = await regularGuard.checkPeopleTypeChange(
+      req.user.church_id, individualIds, isVisitor ? 'local_visitor' : 'regular'
+    );
+    if (blocked) return res.status(blocked.status).json(blocked.body);
+
     try {
       const results = {
         updated: 0,
@@ -759,6 +768,9 @@ router.put('/mass-update-people-type',
     if (!peopleType || !['regular', 'local_visitor', 'traveller_visitor'].includes(peopleType)) {
       return res.status(400).json({ error: 'Valid peopleType is required (regular, local_visitor, traveller_visitor)' });
     }
+
+    const blocked = await regularGuard.checkPeopleTypeChange(req.user.church_id, individualIds, peopleType);
+    if (blocked) return res.status(blocked.status).json(blocked.body);
 
     try {
       const results = {

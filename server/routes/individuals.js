@@ -16,6 +16,8 @@ const { listPersonLinks } = require('../services/peopleSync/linkRepository');
 const { getMedicalNotesVisibility } = require('../services/planningCenter/medicalNotesPolicy');
 const { mergeIndividualReferencesWithConnection } = require('../services/mergeIndividuals');
 
+const regularGuard = require('../services/peopleSync/regularGuard');
+
 const router = express.Router();
 router.use(verifyToken);
 router.use(ensureChurchIsolation);
@@ -788,7 +790,10 @@ router.get('/archived', async (req, res) => {
 // Create individual (Admin/Coordinator)
 router.post('/', requireRole(['admin', 'coordinator']), auditLog('CREATE_INDIVIDUAL'), async (req, res) => {
   try {
-    const { firstName, lastName, familyId, isChild } = req.body;
+    const { firstName, lastName, familyId, isChild, peopleType } = req.body;
+    const newPeopleType = ['regular', 'local_visitor', 'traveller_visitor'].includes(peopleType)
+      ? peopleType
+      : 'regular';
 
     const [{ active }, { peopleEditingLocked }] = await Promise.all([
       getAuthority(req.user.church_id), getPeopleSyncPolicy(req.user.church_id),
@@ -796,11 +801,15 @@ router.post('/', requireRole(['admin', 'coordinator']), auditLog('CREATE_INDIVID
     if (active !== 'none' && peopleEditingLocked) {
       return res.status(403).json(lockedResponse(active, 'create'));
     }
+    if (newPeopleType === 'regular') {
+      const blocked = await regularGuard.check(req.user.church_id, 'create-regular');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
+    }
 
     const result = await Database.query(`
-      INSERT INTO individuals (first_name, last_name, family_id, is_child, created_by, church_id)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `, [firstName, lastName, familyId || null, isChild ? true : false, req.user.id, req.user.church_id]);
+      INSERT INTO individuals (first_name, last_name, family_id, is_child, people_type, created_by, church_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `, [firstName, lastName, familyId || null, isChild ? true : false, newPeopleType, req.user.id, req.user.church_id]);
 
     res.status(201).json({ 
       message: 'Individual created successfully',
@@ -876,6 +885,12 @@ router.put('/:id', requireRole(['admin', 'coordinator']), auditLog('UPDATE_INDIV
       if (isFamilyLocked(oldFamilyId) || isFamilyLocked(newFamilyId)) {
         return res.status(403).json(lockedResponse(lock.active, 'move-family-member'));
       }
+    }
+
+    if (peopleType === 'regular' && currentIndividual[0].people_type !== 'regular') {
+      const [person] = await regularGuard.describePeople(req.user.church_id, [Number(id)]);
+      const blocked = await regularGuard.check(req.user.church_id, 'promote-to-regular', person);
+      if (blocked) return res.status(blocked.status).json(blocked.body);
     }
 
     const fields = [];
@@ -1082,11 +1097,26 @@ router.post('/:id/restore', requireRole(['admin', 'coordinator']), auditLog('RES
       return res.status(403).json(lockedResponse(lock.active, 'restore'));
     }
 
-    const result = await Database.query(`
-      UPDATE individuals
-      SET is_active = 1, updated_at = datetime('now')
-      WHERE id = ? AND church_id = ?
-    `, [id, req.user.church_id]);
+    const restoreAs = ['local_visitor', 'traveller_visitor'].includes(req.body?.restoreAs)
+      ? req.body.restoreAs
+      : null;
+    const [person] = await regularGuard.describePeople(req.user.church_id, [Number(id)]);
+    if (person) {
+      const blocked = await regularGuard.check(req.user.church_id, 'restore', person, { restoreAs });
+      if (blocked) return res.status(blocked.status).json(blocked.body);
+    }
+
+    const result = restoreAs
+      ? await Database.query(`
+          UPDATE individuals
+          SET is_active = 1, people_type = ?, updated_at = datetime('now')
+          WHERE id = ? AND church_id = ?
+        `, [restoreAs, id, req.user.church_id])
+      : await Database.query(`
+          UPDATE individuals
+          SET is_active = 1, updated_at = datetime('now')
+          WHERE id = ? AND church_id = ?
+        `, [id, req.user.church_id]);
 
     if (result.affectedRows === 0) {
       return res.status(404).json({ error: 'Individual not found' });

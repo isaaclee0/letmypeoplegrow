@@ -18,6 +18,7 @@ const {
   setSessionState,
 } = require('../services/attendanceSessionState');
 
+const regularGuard = require('../services/peopleSync/regularGuard');
 const { readVisitorDetails, saveVisitorDetails } = require('../services/attendanceVisitorDetails');
 const { hasAssignedRegulars } = require('../services/gatheringRoster');
 
@@ -2720,6 +2721,9 @@ router.post('/:gatheringTypeId/:date/regulars', requireGatheringAccess, auditLog
     if (!people || people.length === 0) {
       return res.status(400).json({ error: 'People information is required' });
     }
+
+    const blocked = await regularGuard.check(req.user.church_id, 'create-regular');
+    if (blocked) return res.status(blocked.status).json(blocked.body);
 
     await Database.transaction(async (conn) => {
       await ensureAndFinalizeStandardSession(conn, req, gatheringTypeId, date);
