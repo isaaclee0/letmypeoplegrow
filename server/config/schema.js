@@ -292,6 +292,7 @@ CREATE TABLE IF NOT EXISTS people_sync_settings (
   elvanto_align_people_type INTEGER NOT NULL DEFAULT 1,
   sync_enabled INTEGER NOT NULL DEFAULT 1,
   people_editing_locked INTEGER NOT NULL DEFAULT 1,
+  authoritative_rules_confirmed_at TEXT,
   full_reconciliation_frequency TEXT NOT NULL DEFAULT 'weekly',
   full_reconciliation_day INTEGER NOT NULL DEFAULT 1,
   created_at TEXT DEFAULT (datetime('now')),

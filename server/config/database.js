@@ -341,6 +341,9 @@ function ensureProviderNeutralSyncSchema(db) {
   if (!settingsColumns.some((column) => column.name === 'people_editing_locked')) {
     db.exec('ALTER TABLE people_sync_settings ADD COLUMN people_editing_locked INTEGER NOT NULL DEFAULT 1');
   }
+  if (!settingsColumns.some((column) => column.name === 'authoritative_rules_confirmed_at')) {
+    db.exec('ALTER TABLE people_sync_settings ADD COLUMN authoritative_rules_confirmed_at TEXT');
+  }
 
   const batchColumns = db.prepare('PRAGMA table_info(people_sync_batches)').all();
   const missingBatchColumns = [

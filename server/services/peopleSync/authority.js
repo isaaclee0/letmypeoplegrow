@@ -110,7 +110,7 @@ async function getAuthority(churchId) {
 
 async function getPeopleSyncPolicyWithConnection(conn, churchId) {
   const [row] = await conn.query(
-    `SELECT sync_enabled, people_editing_locked
+    `SELECT sync_enabled, people_editing_locked, authoritative_rules_confirmed_at
        FROM people_sync_settings
       WHERE church_id = ? LIMIT 1`,
     [churchId]
@@ -118,7 +118,30 @@ async function getPeopleSyncPolicyWithConnection(conn, churchId) {
   return {
     syncEnabled: row?.sync_enabled === undefined ? true : !!row.sync_enabled,
     peopleEditingLocked: row?.people_editing_locked === undefined ? true : !!row.people_editing_locked,
+    authoritativeRulesConfirmed: row?.authoritative_rules_confirmed_at != null,
   };
+}
+
+async function confirmAuthoritativeRules(churchId, conn = null) {
+  const run = (c) => c.query(
+    `UPDATE people_sync_settings
+        SET authoritative_rules_confirmed_at = datetime('now'), updated_at = datetime('now')
+      WHERE church_id = ?`,
+    [churchId]
+  );
+  if (conn) await run(conn);
+  else await Database.transactionForChurch(churchId, run);
+}
+
+async function clearAuthoritativeRules(churchId, conn = null) {
+  const run = (c) => c.query(
+    `UPDATE people_sync_settings
+        SET authoritative_rules_confirmed_at = NULL, updated_at = datetime('now')
+      WHERE church_id = ?`,
+    [churchId]
+  );
+  if (conn) await run(conn);
+  else await Database.transactionForChurch(churchId, run);
 }
 
 async function getPeopleSyncPolicy(churchId) {
@@ -290,6 +313,7 @@ async function commitAuthoritySwitchWithConnection(conn, churchId, provider, aut
   if (result.affectedRows !== 1) {
     throw staleAuthorityPreview(`Pending authority switch changed before commit: ${provider}`);
   }
+  if (provider !== 'planning_center') await clearAuthoritativeRules(churchId, conn);
   if (authorityPreviewId !== null) {
     await conn.query(
       `DELETE FROM people_sync_authority_preview_intents
@@ -314,6 +338,7 @@ async function disableAuthority(churchId) {
        ON CONFLICT(church_id) DO UPDATE SET
          authority_provider = 'none',
          pending_authority_provider = NULL,
+         authoritative_rules_confirmed_at = NULL,
          updated_at = datetime('now')`,
       [churchId]
     );
@@ -425,6 +450,8 @@ module.exports = {
   commitAuthoritySwitchWithConnection,
   commitAuthoritySwitch,
   disableAuthority,
+  confirmAuthoritativeRules,
+  clearAuthoritativeRules,
   getManagedLinks,
   getManagedFamilyIds,
   isPersonLocked,
