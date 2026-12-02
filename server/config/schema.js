@@ -131,6 +131,20 @@ CREATE INDEX IF NOT EXISTS idx_external_person_links_church ON external_person_l
 CREATE INDEX IF NOT EXISTS idx_external_person_links_lookup ON external_person_links(church_id, provider, external_person_id);
 CREATE INDEX IF NOT EXISTS idx_external_person_links_individual ON external_person_links(individual_id);
 
+CREATE TABLE IF NOT EXISTS planning_center_directory (
+  church_id TEXT NOT NULL,
+  external_person_id TEXT NOT NULL,
+  first_name TEXT,
+  last_name TEXT,
+  status TEXT,
+  is_child INTEGER,
+  household_ids TEXT,
+  household_names TEXT,
+  fetched_at TEXT NOT NULL,
+  PRIMARY KEY (church_id, external_person_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pco_directory_name ON planning_center_directory(church_id, last_name, first_name);
+
 CREATE TABLE IF NOT EXISTS external_family_links (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   church_id TEXT NOT NULL,

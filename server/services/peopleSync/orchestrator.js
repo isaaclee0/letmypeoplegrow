@@ -67,6 +67,7 @@ const { CODE: LEGACY_BATCH_RETIRED, MESSAGE: LEGACY_BATCH_RETIRED_MESSAGE, isRet
 const { assertBatchReviewable, assertBatchRunnable } = require('./batchOperationalState');
 const backgroundCheckSync = require('../planningCenter/backgroundCheckSync');
 const medicalNotesSync = require('../planningCenter/medicalNotesSync');
+const directoryStore = require('../planningCenter/directoryStore');
 
 const PROVIDERS = new Set(['planning_center', 'elvanto']);
 const BUILD_REVIEW_TRIGGERS = new Set(['onboarding', 'manual', 'full_reconciliation']);
@@ -1010,6 +1011,16 @@ async function acquirePipelineState(input) {
   if (input.trigger !== 'scheduled' && input.trigger !== 'authority_switch' && canReviewOutsideSources(input)) {
     directorySnapshot = await input.adapter.fetchReconciliationSnapshot({ churchId: input.churchId, signal: input.signal });
     if (!isCompleteSourceSnapshot(directorySnapshot, input.provider)) throw sourceIncomplete(input.provider);
+    if (input.provider === 'planning_center') {
+      // Piggyback on the read we already made to refresh the stored directory
+      // used for manual linking. A cache failure must never fail a sync.
+      try {
+        const { people, householdNamesById } = directoryStore.directoryInputFromSnapshot(directorySnapshot);
+        await directoryStore.replaceDirectory(input.churchId, people, directorySnapshot.fetchedAt, householdNamesById);
+      } catch (error) {
+        logger.warn(`Failed to store Planning Center directory for church ${input.churchId}: ${error.message}`);
+      }
+    }
     if (automaticLinks) {
       observePlanningCenterLifecycle(providerState.lifecycleStates, directorySnapshot.people);
       observePlanningCenterLifecycle(providerState.lifecycleStates, directorySnapshot.contextPeople);

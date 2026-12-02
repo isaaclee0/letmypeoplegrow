@@ -24,6 +24,8 @@ const { createPlanningCenterPeopleSyncRouter } = require('./integrations/plannin
 const { createSourceBuilderRouter, withOperationalState } = require('./integrations/sourceBuilder');
 const { resolveVisibleSource } = require('../services/peopleSync/sourceSelection');
 const peopleSyncAuthority = require('../services/peopleSync/authority');
+const directoryStore = require('../services/planningCenter/directoryStore');
+const providerRegistry = require('../services/peopleSync/providerRegistry');
 
 const router = express.Router();
 
@@ -1068,6 +1070,49 @@ router.post('/planning-center/disconnect', async (req, res) => {
     }
     console.error('Disconnect Planning Center error:', error);
     res.status(500).json({ error: 'Failed to disconnect Planning Center.' });
+  }
+});
+
+// Stored PCO directory (minimal copy of the church's full PCO people list) used
+// to search for and manually link any PCO person. Admin-only via router.use above.
+router.get('/planning-center/directory/search', async (req, res) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (q.length < 2) {
+      return res.status(400).json({ error: 'Search query must be at least 2 characters.' });
+    }
+    const churchId = req.user.church_id;
+    const results = await directoryStore.searchDirectory(churchId, q, { limit: 20 });
+    const fetchedAt = await directoryStore.getDirectoryFetchedAt(churchId);
+    res.json({ results, fetchedAt });
+  } catch (error) {
+    logger.error(`PCO directory search failed: ${error.message}`);
+    res.status(500).json({ error: 'Failed to search the Planning Center directory.' });
+  }
+});
+
+const directoryRefreshesInFlight = new Set();
+router.post('/planning-center/directory/refresh', async (req, res) => {
+  const churchId = req.user.church_id;
+  if (directoryRefreshesInFlight.has(churchId)) {
+    return res.status(409).json({ error: 'A Planning Center directory refresh is already running.', code: 'DIRECTORY_REFRESH_RUNNING' });
+  }
+  directoryRefreshesInFlight.add(churchId);
+  try {
+    const adapter = providerRegistry.getProvider('planning_center');
+    const snapshot = await adapter.fetchReconciliationSnapshot({ churchId });
+    if (!snapshot || snapshot.complete !== true || !Array.isArray(snapshot.people)) {
+      return res.status(502).json({ error: 'Planning Center returned an incomplete people list. Please try again.' });
+    }
+    const fetchedAt = typeof snapshot.fetchedAt === 'string' && snapshot.fetchedAt ? snapshot.fetchedAt : new Date().toISOString();
+    const { people, householdNamesById } = directoryStore.directoryInputFromSnapshot(snapshot);
+    const { count } = await directoryStore.replaceDirectory(churchId, people, fetchedAt, householdNamesById);
+    res.json({ count, fetchedAt });
+  } catch (error) {
+    logger.error(`PCO directory refresh failed: ${error.message}`);
+    res.status(500).json({ error: 'Failed to refresh the Planning Center directory.' });
+  } finally {
+    directoryRefreshesInFlight.delete(churchId);
   }
 });
 
