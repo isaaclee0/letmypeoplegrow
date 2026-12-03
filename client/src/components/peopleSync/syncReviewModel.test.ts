@@ -365,7 +365,7 @@ describe('review identity row model', () => {
     ];
     // Being independently present in a local-only bucket must not preserve
     // acceptance of the compound proposal across a new signed preview.
-    review.plan.unmatchedLocalRegulars = [{ id: 'local:17', individualId: 17, reason: 'no_provider_link', reviewRequired: true }];
+    review.plan.unmatchedLocalRegulars = [{ id: 'unmatchedLocalRegulars:17', individualId: 17, group: 'not_in_pco', externalPersonId: null }];
     const merged = mergeSelectionsForPreview(stateWith({ acceptedArchiveIds: new Set([17, 18]) }), review);
     expect([...merged.acceptedArchiveIds]).toEqual([18]);
   });

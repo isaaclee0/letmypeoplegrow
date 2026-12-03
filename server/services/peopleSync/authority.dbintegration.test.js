@@ -13,6 +13,8 @@ const {
   commitAuthoritySwitchWithConnection,
   commitAuthoritySwitch,
   disableAuthority,
+  confirmAuthoritativeRules,
+  clearAuthoritativeRules,
   getManagedLinks,
   getManagedFamilyIds,
   isPersonLocked,
@@ -61,6 +63,7 @@ test('people sync policy defaults to locked and authority activation resumes syn
     assert.deepEqual(await getPeopleSyncPolicy(churchId), {
       syncEnabled: true,
       peopleEditingLocked: true,
+      authoritativeRulesConfirmed: false,
     });
 
     await updatePeopleSyncPolicy(churchId, {
@@ -70,6 +73,7 @@ test('people sync policy defaults to locked and authority activation resumes syn
     assert.deepEqual(await getPeopleSyncPolicy(churchId), {
       syncEnabled: false,
       peopleEditingLocked: false,
+      authoritativeRulesConfirmed: false,
     });
 
     await beginAuthoritySwitch(churchId, 'elvanto');
@@ -77,6 +81,7 @@ test('people sync policy defaults to locked and authority activation resumes syn
     assert.deepEqual(await getPeopleSyncPolicy(churchId), {
       syncEnabled: true,
       peopleEditingLocked: false,
+      authoritativeRulesConfirmed: false,
     });
   });
 });
@@ -359,5 +364,42 @@ test('locked responses use the provider-neutral contract', () => {
     code: PEOPLE_SOURCE_LOCKED,
     provider: 'elvanto',
     action: 'merge',
+  });
+});
+
+test('policy reports authoritativeRulesConfirmed false by default', async () => {
+  await withTestChurchDb(async (churchId) => {
+    assert.equal((await getPeopleSyncPolicy(churchId)).authoritativeRulesConfirmed, false);
+  });
+});
+
+test('confirmAuthoritativeRules sets it true and clearAuthoritativeRules unsets it', async () => {
+  await withTestChurchDb(async (churchId) => {
+    await confirmAuthoritativeRules(churchId);
+    assert.equal((await getPeopleSyncPolicy(churchId)).authoritativeRulesConfirmed, true);
+    await clearAuthoritativeRules(churchId);
+    assert.equal((await getPeopleSyncPolicy(churchId)).authoritativeRulesConfirmed, false);
+  });
+});
+
+test('disableAuthority clears it', async () => {
+  await withTestChurchDb(async (churchId) => {
+    await beginAuthoritySwitch(churchId, 'planning_center');
+    await commitAuthoritySwitch(churchId, 'planning_center');
+    await confirmAuthoritativeRules(churchId);
+    await disableAuthority(churchId);
+    assert.equal((await getPeopleSyncPolicy(churchId)).authoritativeRulesConfirmed, false);
+  });
+});
+
+test('switching to planning_center keeps it unset; switching away clears it', async () => {
+  await withTestChurchDb(async (churchId) => {
+    await beginAuthoritySwitch(churchId, 'planning_center');
+    await commitAuthoritySwitch(churchId, 'planning_center');
+    assert.equal((await getPeopleSyncPolicy(churchId)).authoritativeRulesConfirmed, false);
+    await confirmAuthoritativeRules(churchId);
+    await beginAuthoritySwitch(churchId, 'elvanto');
+    await commitAuthoritySwitch(churchId, 'elvanto');
+    assert.equal((await getPeopleSyncPolicy(churchId)).authoritativeRulesConfirmed, false);
   });
 });

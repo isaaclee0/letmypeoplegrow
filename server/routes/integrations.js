@@ -24,6 +24,10 @@ const { createPlanningCenterPeopleSyncRouter } = require('./integrations/plannin
 const { createSourceBuilderRouter, withOperationalState } = require('./integrations/sourceBuilder');
 const { resolveVisibleSource } = require('../services/peopleSync/sourceSelection');
 const peopleSyncAuthority = require('../services/peopleSync/authority');
+const directoryStore = require('../services/planningCenter/directoryStore');
+const providerRegistry = require('../services/peopleSync/providerRegistry');
+const sourceMembers = require('../services/peopleSync/sourceMembers');
+const lastListRemoval = require('../services/peopleSync/lastListRemoval');
 
 const router = express.Router();
 
@@ -1071,6 +1075,51 @@ router.post('/planning-center/disconnect', async (req, res) => {
   }
 });
 
+// Stored PCO directory (minimal copy of the church's full PCO people list) used
+// to search for and manually link any PCO person. Admin-only via router.use above.
+router.get('/planning-center/directory/search', async (req, res) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (q.length < 2) {
+      return res.status(400).json({ error: 'Search query must be at least 2 characters.' });
+    }
+    const churchId = req.user.church_id;
+    const results = await directoryStore.searchDirectory(churchId, q, { limit: 20 });
+    const fetchedAt = await directoryStore.getDirectoryFetchedAt(churchId);
+    res.json({ results, fetchedAt });
+  } catch (error) {
+    logger.error(`PCO directory search failed: ${error.message}`);
+    res.status(500).json({ error: 'Failed to search the Planning Center directory.' });
+  }
+});
+
+const directoryRefreshesInFlight = new Set();
+router.post('/planning-center/directory/refresh', async (req, res) => {
+  const churchId = req.user.church_id;
+  if (directoryRefreshesInFlight.has(churchId)) {
+    return res.status(409).json({ error: 'A Planning Center directory refresh is already running.', code: 'DIRECTORY_REFRESH_RUNNING' });
+  }
+  directoryRefreshesInFlight.add(churchId);
+  try {
+    const generation = await connectionStore.getConnectionGeneration(churchId, 'planning_center');
+    const adapter = providerRegistry.getProvider('planning_center');
+    const snapshot = await adapter.fetchReconciliationSnapshot({ churchId });
+    if (!snapshot || snapshot.complete !== true || !Array.isArray(snapshot.people)) {
+      return res.status(502).json({ error: 'Planning Center returned an incomplete people list. Please try again.' });
+    }
+    const fetchedAt = typeof snapshot.fetchedAt === 'string' && snapshot.fetchedAt ? snapshot.fetchedAt : new Date().toISOString();
+    const { people, householdNamesById } = directoryStore.directoryInputFromSnapshot(snapshot);
+    const { count } = await directoryStore.replaceDirectory(churchId, people, fetchedAt, householdNamesById, generation);
+    res.json({ count, fetchedAt });
+  } catch (error) {
+    if (error.code === 'SYNC_PLAN_STALE') return res.status(409).json({ code: error.code, error: error.message });
+    logger.error(`PCO directory refresh failed: ${error.message}`);
+    res.status(500).json({ error: 'Failed to refresh the Planning Center directory.' });
+  } finally {
+    directoryRefreshesInFlight.delete(churchId);
+  }
+});
+
 const checkinsImport = require('../services/planningCenter/checkinsImport');
 const { getChurchDate, loadChurchTimeZone } = require('../utils/churchTime');
 
@@ -1398,13 +1447,15 @@ function resolveGatheringAutoRemoveEnabled(body) {
 // List all saved sync batches for this church.
 router.get('/planning-center/sync-batches', async (req, res) => {
   try {
-    const [batches, authorityState] = await Promise.all([
+    const [batches, authorityState, pendingRemoval] = await Promise.all([
       pcoSync.listBatches(req.user.church_id),
       peopleSyncAuthority.getAuthority(req.user.church_id),
+      lastListRemoval.getReview(req.user.church_id),
     ]);
     res.json({
       success: true,
       batches: batches.map((batch) => withOperationalState(batch, authorityState.active)),
+      ...(pendingRemoval ? { pendingRemoval } : {}),
     });
   } catch (error) {
     logger.error('List PCO sync batches error:', error);
@@ -1471,6 +1522,36 @@ router.put('/planning-center/sync-batches/:id', async (req, res) => {
     }
     logger.error('Update PCO sync batch error:', error);
     res.status(500).json({ error: 'Failed to update sync batch.' });
+  }
+});
+
+// How many people only this list keeps as regulars. PCO is the people source,
+// so removing or disabling a list archives them at the next sync.
+router.get('/planning-center/sync-batches/:id/removal-impact', async (req, res) => {
+  try {
+    const churchId = req.user.church_id;
+    const batchId = parsePositiveSafeInteger(req.params.id);
+    if (batchId === null) return res.status(400).json({ error: 'Invalid sync batch id.' });
+    const existing = await pcoSync.getBatch(churchId, batchId);
+    if (!existing) return res.status(404).json({ error: 'Sync batch not found.' });
+    const onlyOnThisList = await sourceMembers.countOnlyInBatch(churchId, 'planning_center', batchId);
+    res.json({ onlyOnThisList });
+  } catch (error) {
+    logger.error('PCO sync batch removal impact error:', error);
+    res.status(500).json({ error: 'Failed to count people on this list.' });
+  }
+});
+
+router.post('/planning-center/list-removal-review/apply', async (req, res) => {
+  try {
+    const result = await lastListRemoval.apply(req.user.church_id, {
+      reviewId: req.body?.reviewId, individualIds: req.body?.individualIds, userId: req.user.id,
+    });
+    res.json(result);
+  } catch (error) {
+    if ([400, 409].includes(error.status)) return res.status(error.status).json({ error: error.message });
+    logger.error('Apply last Planning Center list removal:', error);
+    res.status(500).json({ error: 'Failed to apply the reviewed archives.' });
   }
 });
 

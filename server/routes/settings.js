@@ -600,6 +600,8 @@ router.put('/integrations', requireRole(['admin']), async (req, res) => {
           await conn.query(
             `UPDATE people_sync_settings
                 SET authority_provider = 'none', pending_authority_provider = NULL,
+                    authoritative_rules_confirmed_at = NULL,
+                    pending_list_removal_review = NULL,
                     updated_at = datetime('now')
               WHERE church_id = ? AND authority_provider = 'planning_center'`,
             [req.user.church_id]

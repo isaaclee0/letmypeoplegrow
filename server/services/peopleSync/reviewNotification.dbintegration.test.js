@@ -161,3 +161,27 @@ test('buildReviewMessage contains no raw payload shape and reflects only nonzero
   assert.match(message, /2 unmatched local regulars/);
   assert.equal(/family conflict|family rename/.test(message), false);
 });
+
+test('concurrent PCO runs and reordered held archives notify once; different identities with the same count notify again', async () => {
+  await withTestChurchDb(async churchId => {
+    const admin = await seedAdmin(churchId);
+    const provider = 'planning_center';
+    const notify = (runId, heldArchiveIds) => notifyReviewRequired({
+      churchId, provider, runId, counts: { archive: 2 }, heldArchiveIds,
+    });
+    const first = await seedRun(churchId, provider);
+    const second = await seedRun(churchId, provider);
+    await Promise.all([notify(first, ['a','b']), notify(second, ['b','a'])]);
+    assert.equal((await notificationsFor(churchId, admin)).length, 1);
+    const third = await seedRun(churchId, provider);
+    await notify(third, ['c','a']);
+    await notify(first, ['b','a']);
+    const notices = await notificationsFor(churchId, admin);
+    assert.equal(notices.length, 2);
+    assert.match(notices[1].message, /2 proposed archives/);
+    const clean = await seedRun(churchId, provider);
+    await Database.queryForChurch(churchId, "UPDATE people_sync_runs SET status = 'applied', trigger = 'scheduled' WHERE church_id = ? AND id = ?", [churchId, clean]);
+    await notify(await seedRun(churchId, provider), ['a', 'c']);
+    assert.equal((await notificationsFor(churchId, admin)).length, 3);
+  });
+});

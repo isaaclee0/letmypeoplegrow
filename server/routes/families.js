@@ -4,12 +4,15 @@ const { verifyToken, requireRole, auditLog } = require('../middleware/auth');
 const { ensureChurchIsolation } = require('../middleware/churchIsolation');
 const {
   getAuthority,
+  getAuthorityWithConnection,
   getPeopleSyncPolicy,
+  getPeopleSyncPolicyWithConnection,
   getManagedLinks,
   getManagedFamilyIds,
   isPersonLocked,
   lockedResponse,
 } = require('../services/peopleSync/authority');
+const regularGuard = require('../services/peopleSync/regularGuard');
 const { listFamilyLinks } = require('../services/peopleSync/linkRepository');
 
 const router = express.Router();
@@ -43,13 +46,15 @@ async function addFamilyAuthorityMetadata(churchId, families) {
   });
 }
 
-async function getFamilyAuthorityLocks(churchId, familyIds) {
-  const ids = [...new Set((familyIds || []).map(Number).filter(Number.isInteger))];
-  const [{ active }, { peopleEditingLocked }] = await Promise.all([
-    getAuthority(churchId), getPeopleSyncPolicy(churchId),
-  ]);
-  const lockedFamilyIds = await getManagedFamilyIds(churchId, ids, active);
+async function getFamilyAuthorityLocksWithConnection(conn, churchId, familyIds) {
+  const { active } = await getAuthorityWithConnection(conn, churchId);
+  const { peopleEditingLocked } = await getPeopleSyncPolicyWithConnection(conn, churchId);
+  const lockedFamilyIds = await getManagedFamilyIds(churchId, familyIds, active);
   return { active, isLocked: (id) => peopleEditingLocked && lockedFamilyIds.has(Number(id)) };
+}
+
+function getFamilyAuthorityLocks(churchId, familyIds) {
+  return Database.transactionForChurch(churchId, conn => getFamilyAuthorityLocksWithConnection(conn, churchId, familyIds));
 }
 
 // Assign every individual in `individualIds` to the union of gathering types
@@ -190,13 +195,6 @@ router.put('/:id', requireRole(['admin', 'coordinator']), auditLog('UPDATE_FAMIL
       return res.status(400).json({ error: 'Nothing to update' });
     }
 
-    if (familyName || familyType) {
-      const lock = await getFamilyAuthorityLocks(req.user.church_id, [Number(id)]);
-      if (lock.isLocked(id)) {
-        return res.status(403).json(lockedResponse(lock.active, 'update-family'));
-      }
-    }
-
     const fields = [];
     const values = [];
 
@@ -205,7 +203,8 @@ router.put('/:id', requireRole(['admin', 'coordinator']), auditLog('UPDATE_FAMIL
       values.push(familyName);
     }
 
-    if (familyType && ['regular', 'local_visitor', 'traveller_visitor'].includes(familyType)) {
+    const updatesType = ['regular', 'local_visitor', 'traveller_visitor'].includes(familyType);
+    if (updatesType) {
       fields.push('family_type = ?');
       values.push(familyType);
     }
@@ -215,29 +214,35 @@ router.put('/:id', requireRole(['admin', 'coordinator']), auditLog('UPDATE_FAMIL
       values.push(familyNotes);
     }
 
-    values.push(id, req.user.church_id);
-
-    const result = await Database.query(
-      `UPDATE families SET ${fields.join(', ')}, updated_at = datetime('now') WHERE id = ? AND church_id = ?`,
-      values
-    );
-
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ error: 'Family not found' });
-    }
-
-    // If family_type was changed, sync all active members' people_type to match
-    if (familyType && ['regular', 'local_visitor', 'traveller_visitor'].includes(familyType)) {
-      try {
-        await Database.query(
-          `UPDATE individuals SET people_type = ?, updated_at = datetime('now') WHERE family_id = ? AND is_active = 1 AND church_id = ?`,
-          [familyType, id, req.user.church_id]
-        );
-      } catch (error) {
-        console.error('Error syncing individual people_type with family_type:', error);
-        // Don't fail the request - log error but continue
+    const churchId = req.user.church_id;
+    const blocked = await Database.transactionForChurch(churchId, async (conn) => {
+      if (familyName || familyType) {
+        const lock = await getFamilyAuthorityLocksWithConnection(conn, churchId, [Number(id)]);
+        if (lock.isLocked(id)) return { status: 403, body: lockedResponse(lock.active, 'update-family') };
+        if (familyType === 'regular' && lock.active === 'planning_center') {
+          const members = await conn.query(
+            'SELECT id FROM individuals WHERE church_id = ? AND family_id = ? AND is_active = 1',
+            [churchId, id]
+          );
+          const denied = await regularGuard.checkPeopleTypeChange(churchId, members.map(member => member.id), familyType, lock.active);
+          if (denied) return denied;
+        }
       }
-    }
+
+      const result = await conn.query(
+        `UPDATE families SET ${fields.join(', ')}, updated_at = datetime('now') WHERE id = ? AND church_id = ?`,
+        [...values, id, churchId]
+      );
+      if (!result.affectedRows) return { status: 404, body: { error: 'Family not found' } };
+      if (updatesType) {
+        await conn.query(
+          `UPDATE individuals SET people_type = ?, updated_at = datetime('now') WHERE family_id = ? AND is_active = 1 AND church_id = ?`,
+          [familyType, id, churchId]
+        );
+      }
+      return null;
+    }, { immediate: true });
+    if (blocked) return res.status(blocked.status).json(blocked.body);
 
     res.json({ message: 'Family updated successfully', id: Number(id) });
   } catch (error) {
@@ -296,6 +301,10 @@ router.post('/visitor', requireRole(['admin', 'coordinator', 'attendance_taker']
     ]);
     if (peopleEditingLocked && active !== 'none' && !['local_visitor', 'traveller_visitor'].includes(peopleType)) {
       return res.status(403).json(lockedResponse(active, 'create'));
+    }
+    if (!['local_visitor', 'traveller_visitor'].includes(peopleType)) {
+      const blocked = await regularGuard.check(req.user.church_id, 'create-regular');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
     }
 
     const payload = await Database.transaction(async (conn) => {

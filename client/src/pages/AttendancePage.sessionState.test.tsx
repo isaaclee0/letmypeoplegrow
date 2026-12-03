@@ -221,7 +221,7 @@ describe('Attendance setup handoff', () => {
     await screen.findByRole('heading', { name: 'Who usually attends this gathering?' });
     fireEvent.click(screen.getByRole('button', { name: 'Add regular attendees' }));
     const form = within(await screen.findByRole('dialog', { name: 'Add people' }));
-    expect(form.getByRole('checkbox', { name: 'Midweek Gathering' })).toBeChecked();
+    await waitFor(() => expect(form.getByRole('checkbox', { name: 'Midweek Gathering' })).toBeChecked());
     expect(form.getByRole('checkbox', { name: 'Sunday Gathering' })).not.toBeChecked();
     fireEvent.change(form.getByPlaceholderText('First name'), { target: { value: 'Morgan' } });
     fireEvent.change(form.getByPlaceholderText('Last name'), { target: { value: 'West' } });

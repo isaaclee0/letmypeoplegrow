@@ -31,21 +31,22 @@ function positiveBatchId(value: string | undefined): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
-export default function PeopleSyncBatchReviewPage({ integrationWide = false }: { integrationWide?: boolean }) {
+export default function PeopleSyncBatchReviewPage({ integrationWide = false, setupReview = false }: { integrationWide?: boolean; setupReview?: boolean }) {
   const { provider } = useParams();
   const location = useLocation();
   if (!integrationWide && provider === 'planning-center') {
     return <Navigate replace to={`/app/settings/integrations/planning-center/review${location.search}`} />;
   }
-  return <PeopleSyncReviewWorkspace integrationWide={integrationWide} />;
+  return <PeopleSyncReviewWorkspace integrationWide={integrationWide} setupReview={setupReview} />;
 }
 
-function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boolean }) {
+function PeopleSyncReviewWorkspace({ integrationWide, setupReview }: { integrationWide: boolean; setupReview: boolean }) {
+  const reviewTrigger = setupReview ? 'setup_review' : undefined;
   const { provider, batchId: batchIdParam } = useParams();
   const providerSlug = integrationWide ? 'planning-center' : provider;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const decisionLayout = !!DevDecisionList && searchParams.get('layout') === 'decisions';
+  const decisionLayout = !setupReview && !!DevDecisionList && searchParams.get('layout') === 'decisions';
   const { showError, showSuccess, showWarning } = useToast();
   const adapter = useMemo(() => batchReviewApi(providerSlug || ''), [providerSlug]);
   const batchId = integrationWide ? null : positiveBatchId(batchIdParam);
@@ -69,7 +70,7 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
   const householdDirty = Object.keys(householdEdits).length > 0 || Object.keys(review?.plan.householdChoices?.edits || {}).length > 0;
   const dirty = reviewDirty || householdDirty;
   const providerLabel = adapter?.provider === 'planning_center' ? 'Planning Center' : 'Elvanto';
-  const routeContextKey = adapter && (integrationWide || batchId !== null) ? `${adapter.provider}:${integrationWide ? 'integration' : batchId}` : null;
+  const routeContextKey = adapter && (integrationWide || batchId !== null) ? `${adapter.provider}:${reviewTrigger || (integrationWide ? 'integration' : batchId)}` : null;
   const visibleBatch = !loading && loadedContextKey === routeContextKey ? batch : null;
   const scopeReady = !loading && loadedContextKey === routeContextKey;
   const visibleReview = scopeReady ? review : null;
@@ -124,7 +125,7 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
         nextBatch = batches.find((candidate) => candidate.id === batchId) || null;
         if (!nextBatch) throw new Error('This sync batch is no longer available.');
       }
-      const nextReview = await adapter.loadReview(nextBatch);
+      const nextReview = await adapter.loadReview(nextBatch, reviewTrigger);
       if (generation !== requestGeneration.current) return false;
       if (integrationWide && !nextReview.plan.authoritative) throw new Error('Planning Center must be the people source of truth before reviewing this sync.');
       setBatch(nextBatch);
@@ -145,7 +146,7 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
     } finally {
       if (generation === requestGeneration.current) setLoading(false);
     }
-  }, [adapter, batchId, integrationWide, routeContextKey]);
+  }, [adapter, batchId, integrationWide, routeContextKey, reviewTrigger]);
 
   useEffect(() => {
     if (!adapter || (!integrationWide && batchId === null)) {
@@ -190,8 +191,8 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
       setHouseholdError(message);
       return Promise.reject(new Error(message));
     }
-    return adapter.previewCorrections(visibleBatch, baseReviewRef.current?.reviewToken || baseReviewToken, linkCorrections);
-  }, [adapter, visibleBatch, scopeReady, integrationWide, householdDirty, householdNeedsPreview, householdPreviewing]);
+    return adapter.previewCorrections(visibleBatch, baseReviewRef.current?.reviewToken || baseReviewToken, linkCorrections, reviewTrigger);
+  }, [adapter, visibleBatch, scopeReady, integrationWide, householdDirty, householdNeedsPreview, householdPreviewing, reviewTrigger]);
 
   const previewHouseholdChoices = useCallback(async () => {
     if (!adapter?.previewHouseholdChoices || !scopeReady || (!integrationWide && !visibleBatch) || !baseReviewRef.current || householdPreviewing) return;
@@ -203,7 +204,7 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
     setHouseholdPreviewing(true);
     setHouseholdError(null);
     try {
-      const preview = await adapter.previewHouseholdChoices(visibleBatch, originalReview.reviewToken, householdEdits);
+      const preview = await adapter.previewHouseholdChoices(visibleBatch, originalReview.reviewToken, householdEdits, reviewTrigger);
       if (generation !== requestGeneration.current) return;
       setReview({ ...preview, runId: originalReview.runId });
       setHouseholdEdits(preview.plan.householdChoices?.edits || {});
@@ -217,7 +218,7 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
     } finally {
       if (generation === requestGeneration.current) setHouseholdPreviewing(false);
     }
-  }, [adapter, visibleBatch, scopeReady, integrationWide, householdEdits, householdPreviewing, reviewDirty]);
+  }, [adapter, visibleBatch, scopeReady, integrationWide, householdEdits, householdPreviewing, reviewDirty, reviewTrigger]);
 
   const applyReview = useCallback(async (reviewToken: PeopleReviewToken<'people_sync'>, selections: PeopleSyncSelections) => {
     if (!adapter || !scopeReady || (!integrationWide && !visibleBatch)) throw new Error('This sync review link is invalid.');
@@ -232,7 +233,7 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
     const generation = ++requestGeneration.current;
     setApplying(true);
     try {
-      await adapter.applyReview(visibleBatch, reviewToken, submitted);
+      await adapter.applyReview(visibleBatch, reviewToken, submitted, reviewTrigger);
       if (generation !== requestGeneration.current) return;
       setDirty(false);
       setHouseholdEdits({});
@@ -249,7 +250,7 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
     } finally {
       if (generation === requestGeneration.current) setApplying(false);
     }
-  }, [adapter, navigate, showSuccess, showWarning, visibleBatch, scopeReady, integrationWide, visibleReview, householdNeedsPreview, householdPreviewing, householdRefreshRequired, householdContractUnsupported]);
+  }, [adapter, navigate, showSuccess, showWarning, visibleBatch, scopeReady, integrationWide, visibleReview, householdNeedsPreview, householdPreviewing, householdRefreshRequired, householdContractUnsupported, reviewTrigger]);
 
   const askAgain = useCallback(async (kept: KeptReconciliation) => {
     if (!adapter) return;
@@ -270,7 +271,7 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
         <p className="text-sm text-gray-500 dark:text-gray-400">Review every proposed change before applying the sync.</p>
       </div>
 
-      {integrationWide && <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-100">Planning Center review &amp; sync</h1>}
+      {integrationWide && <h1 className="text-2xl font-semibold text-gray-900 dark:text-gray-100">{setupReview ? 'Planning Center regulars review' : 'Planning Center review & sync'}</h1>}
 
       {loading && !visibleReview && (
         <p role="status" className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300">
@@ -278,7 +279,7 @@ function PeopleSyncReviewWorkspace({ integrationWide }: { integrationWide: boole
         </p>
       )}
 
-      {DevDecisionList && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+      {!setupReview && DevDecisionList && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
         <p>Development review · Applying changes updates this local LMPG database.</p>
         <button type="button" className={secondaryButtonClass} disabled={loading || applying || householdPreviewing}
           onClick={() => confirmAction(() => {

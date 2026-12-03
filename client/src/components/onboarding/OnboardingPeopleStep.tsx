@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { csvImportAPI, individualsAPI, integrationsAPI, peopleSyncAPI, type GatheringType, type GuidedOnboardingState, type GuidedOnboardingStatus } from '../../services/api';
 import AddPeopleModal, { type PeopleImportSummary } from '../people/AddPeopleModal';
+import { REGULARS_FROM_LISTS_NOTE, canAddRegulars } from '../../utils/authorityLock';
 import PeopleImportDialog from '../peopleImport/PeopleImportDialog';
 
 interface Person {
@@ -29,6 +30,7 @@ export default function OnboardingPeopleStep({ state, status, gatherings, onStat
   const [people, setPeople] = useState<Person[]>([]);
   const [ready, setReady] = useState(false);
   const [allowManual, setAllowManual] = useState(false);
+  const [regularsAllowed, setRegularsAllowed] = useState(true);
   const [pcoAvailable, setPcoAvailable] = useState(false);
   const [pcoCheckFailed, setPcoCheckFailed] = useState(false);
   const [error, setError] = useState('');
@@ -55,6 +57,7 @@ export default function OnboardingPeopleStep({ state, status, gatherings, onStat
       setPeople((roster.data.people || []).filter((person: Person) => person.isActive !== false));
       const settings = policy.data.settings;
       setAllowManual(settings.authorityProvider === 'none' || settings.peopleEditingLocked === false);
+      setRegularsAllowed(canAddRegulars(settings.authorityProvider));
       // `configured` describes this church's saved connection, not installation availability.
       // New churches must be able to choose Planning Center before connecting it.
       setPcoAvailable(pco.data?.enabled === true);
@@ -125,6 +128,7 @@ export default function OnboardingPeopleStep({ state, status, gatherings, onStat
         <p className="text-gray-600 dark:text-gray-300">There are several ways to add people to Let My People Grow. First, do you use Elvanto or Planning Center to manage people in your church?</p>
         <div className="grid gap-3 sm:grid-cols-3"><button className={secondary} disabled={busy} onClick={() => void chooseProvider('elvanto')}>Elvanto</button><button className={secondary} disabled={busy || !pcoAvailable} onClick={() => void chooseProvider('planning_center')}>Planning Center</button><button className={secondary} disabled={busy || !allowManual} onClick={() => void chooseProvider(null)}>No</button></div>
         {!pcoAvailable && <p className="text-sm text-gray-500 dark:text-gray-400">{pcoCheckFailed ? 'Planning Center availability could not be checked.' : "Planning Center isn't available on this installation."}{pcoCheckFailed && <button className="ml-2 underline" onClick={() => void load()}>Try again</button>}</p>}
+        {allowManual && !regularsAllowed && <p className="text-sm text-gray-600 dark:text-gray-300">{REGULARS_FROM_LISTS_NOTE}</p>}
         {!allowManual && <p className="text-sm text-gray-600 dark:text-gray-300">Your connected service currently manages your people. Keep using its sync to add people.</p>}
       </>}
 
@@ -143,12 +147,12 @@ export default function OnboardingPeopleStep({ state, status, gatherings, onStat
         <h2 className="text-2xl font-semibold text-gray-900 dark:text-gray-100">Three ways to add people</h2>
         <div className="space-y-3">
           <button className={choice} disabled={busy || !allowManual} onClick={() => void perform(() => onStateChange({ ...state, peopleMethod: 'person' }))}><span className="block font-semibold">Add people manually</span><span className="mt-1 block text-sm text-gray-600 dark:text-gray-300">Start with one person or a family.</span></button>
-          <button className={choice} disabled={busy || !allowManual} onClick={() => void perform(() => onStateChange({ ...state, peopleMethod: 'csv' }))}><span className="block font-semibold">Upload a spreadsheet file</span><span className="mt-1 block text-sm text-gray-600 dark:text-gray-300">Upload a TSV (tab-separated values) or CSV file using our template columns.</span></button>
-          <button className={choice} disabled={busy || !allowManual} onClick={() => void perform(() => onStateChange({ ...state, peopleMethod: 'copy-paste' }))}><span className="block font-semibold">Copy and paste</span><span className="mt-1 block text-sm text-gray-600 dark:text-gray-300">Copy rows from Excel or Google Sheets and paste them here.</span></button>
+          <button className={choice} disabled={busy || !allowManual || !regularsAllowed} onClick={() => void perform(() => onStateChange({ ...state, peopleMethod: 'csv' }))}><span className="block font-semibold">Upload a spreadsheet file</span><span className="mt-1 block text-sm text-gray-600 dark:text-gray-300">Upload a TSV (tab-separated values) or CSV file using our template columns.</span></button>
+          <button className={choice} disabled={busy || !allowManual || !regularsAllowed} onClick={() => void perform(() => onStateChange({ ...state, peopleMethod: 'copy-paste' }))}><span className="block font-semibold">Copy and paste</span><span className="mt-1 block text-sm text-gray-600 dark:text-gray-300">Copy rows from Excel or Google Sheets and paste them here.</span></button>
         </div>
         <div className="flex flex-wrap gap-4"><button className="text-sm text-primary-700 underline dark:text-primary-300" disabled={busy} onClick={() => void downloadTemplate()}>Download template for Excel or Google Sheets</button><button className="text-sm underline text-gray-600 dark:text-gray-300" disabled={busy} onClick={() => void backToChoice()}>Back</button></div>
       </>}
-      {adding && !state.provider && localChoices && state.peopleMethod && allowManual && <AddPeopleModal isOpen embedded initialMethod={state.peopleMethod} initialGatheringId={defaultGatheringId} defaultMode={gatherings[0]?.individualMode ? 'individual' : 'family'} showModeToggle people={people} gatheringTypes={gatherings.map(group => ({ ...group, dayOfWeek: group.dayOfWeek || '', startTime: group.startTime || '', frequency: group.frequency || '' }))} onClose={() => void perform(() => onStateChange({ ...state, peopleMethod: undefined }))} onSuccess={added} />}
+      {adding && !state.provider && localChoices && state.peopleMethod && allowManual && <AddPeopleModal canAddRegulars={regularsAllowed} isOpen embedded initialMethod={state.peopleMethod} initialGatheringId={defaultGatheringId} defaultMode={gatherings[0]?.individualMode ? 'individual' : 'family'} showModeToggle people={people} gatheringTypes={gatherings.map(group => ({ ...group, dayOfWeek: group.dayOfWeek || '', startTime: group.startTime || '', frequency: group.frequency || '' }))} onClose={() => void perform(() => onStateChange({ ...state, peopleMethod: undefined }))} onSuccess={added} />}
       {adding && !state.provider && !localChoices && <button className="text-sm underline text-gray-600 dark:text-gray-300" disabled={busy} onClick={() => void perform(onBack)}>Back to gatherings</button>}
       {adding && people.length > 0 && !state.mode && !state.peopleMethod && <button className={secondary} disabled={busy} onClick={() => setAdding(false)}>Done adding people</button>}
     </>}

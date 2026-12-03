@@ -24,18 +24,10 @@ import type { BatchOperationalState, PeopleSyncBatch } from '../peopleSync/types
 import { planningCenterBatchErrorMessage } from '../../utils/pcoBatchError';
 import PlanningCenterMedicalNotesSettings from './PlanningCenterMedicalNotesSettings';
 import { useChurchTime } from '../../hooks/useChurchTime';
-
-const PCO_SYNC_RESULT_LABELS: Record<string, [string, string]> = {
-  addPeople: ['person added', 'people added'],
-  updateManagedFields: ['person updated', 'people updated'],
-  linkPeople: ['person linked', 'people linked'],
-  archive: ['person archived', 'people archived'],
-  reactivate: ['person reactivated', 'people reactivated'],
-  addFamilies: ['family added', 'families added'],
-  linkFamilies: ['family linked', 'families linked'],
-  gatheringAssigned: ['gathering assignment added', 'gathering assignments added'],
-  gatheringRemoved: ['gathering assignment removed', 'gathering assignments removed'],
-};
+import type { PlanningCenterRemovalReview } from '../../services/api';
+import LastListRemovalReview from '../planningCenter/LastListRemovalReview';
+import PlanningCenterRunHistory from '../planningCenter/PlanningCenterRunHistory';
+import { formatSyncResultCount } from '../planningCenter/syncResultLabels';
 
 const BATCH_OPERATIONAL_STATE_LABELS: Record<BatchOperationalState, string> = {
   active: 'Active',
@@ -48,14 +40,15 @@ function formatLastSyncResult(result: PeopleSyncBatch['lastSyncResult']): string
   if (typeof result === 'string') return result.replaceAll('_', ' ');
   if (!result) return null;
 
-  const counts = Object.entries(result)
+  const totals = result.counts && typeof result.counts === 'object' ? result.counts : result;
+  const counts = Object.entries(totals)
     .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && entry[1] > 0)
-    .map(([key, count]) => {
-      const labels = PCO_SYNC_RESULT_LABELS[key];
-      const label = labels?.[count === 1 ? 0 : 1] || key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
-      return `${count} ${label}`;
-    });
+    .map(([key, count]) => formatSyncResultCount(key, count));
 
+  if (totals !== result) {
+    const status = result.status === 'review_required' ? 'review required · ' : '';
+    return status + (counts.length ? 'Run total · ' + counts.join(' · ') : 'No changes applied');
+  }
   return counts.length > 0 ? counts.join(' · ') : 'completed';
 }
 
@@ -92,6 +85,8 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
   const [pcSettingsError, setPcSettingsError] = useState<string | null>(null);
   const [pcSettingsUpdating, setPcSettingsUpdating] = useState(false);
   const [batches, setBatches] = useState<PeopleSyncBatch[]>([]);
+  const [pendingRemoval, setPendingRemoval] = useState<PlanningCenterRemovalReview | null>(null);
+  const [historyRevision, setHistoryRevision] = useState(0);
   const [batchesLoading, setBatchesLoading] = useState(false);
   const [batchesError, setBatchesError] = useState<string | null>(null);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
@@ -100,6 +95,8 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
   const editingButtonRef = useRef<HTMLButtonElement>(null);
   const [legacyBatchPendingDelete, setLegacyBatchPendingDelete] = useState<PeopleSyncBatch | null>(null);
   const [legacyBatchDeleting, setLegacyBatchDeleting] = useState(false);
+  const [batchPendingDelete, setBatchPendingDelete] = useState<{ batch: PeopleSyncBatch; onlyOnThisList: number | null; loading: boolean } | null>(null);
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [legacyBatchDeleteError, setLegacyBatchDeleteError] = useState<string | null>(null);
   const [showImport, setShowImport] = useState(false);
   const [checkinAvailable, setCheckinAvailable] = useState(false);
@@ -117,6 +114,7 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
       const res = await integrationsAPI.getPlanningCenterSyncBatches();
       if (generation !== batchLoadGeneration.current) return;
       setBatches(res.data.batches || []);
+      setPendingRemoval(res.data.pendingRemoval || null);
     } catch (e: any) {
       if (generation !== batchLoadGeneration.current) return;
       setBatchesError(e.response?.data?.error || 'Failed to load sync batches.');
@@ -136,6 +134,7 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
   }, []);
 
   const reloadAfterBatchMutation = useCallback(async () => {
+    setHistoryRevision(revision => revision + 1);
     setBatches([]);
     await loadBatches();
     await loadSyncStats();
@@ -204,12 +203,33 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
     }
   };
 
-  const deleteBatch = async (batchId: number) => {
+  // Deleting a list can archive people who are on no other list, so fetch the
+  // impact first and confirm. A failed count must not block deletion.
+  const requestDeleteBatch = async (batch: PeopleSyncBatch) => {
+    setBatchPendingDelete({ batch, onlyOnThisList: null, loading: true });
     try {
-      await integrationsAPI.deletePlanningCenterSyncBatch(batchId);
+      const { data } = await integrationsAPI.getPlanningCenterBatchRemovalImpact(batch.id);
+      const count = data?.onlyOnThisList;
+      setBatchPendingDelete(current => current?.batch.id === batch.id
+        ? { batch, onlyOnThisList: typeof count === 'number' ? count : null, loading: false } : current);
+    } catch (e) {
+      logger.error('Failed to load list removal impact:', e);
+      setBatchPendingDelete(current => current?.batch.id === batch.id ? { batch, onlyOnThisList: null, loading: false } : current);
+    }
+  };
+
+  const confirmDeleteBatch = async () => {
+    if (!batchPendingDelete || batchPendingDelete.loading || batchDeleting) return;
+    setBatchDeleting(true);
+    try {
+      await integrationsAPI.deletePlanningCenterSyncBatch(batchPendingDelete.batch.id);
+      setBatchPendingDelete(null);
       await reloadAfterBatchMutation();
     } catch (e: any) {
+      setBatchPendingDelete(null);
       setPlanningCenterError(planningCenterBatchErrorMessage(e, 'Failed to delete sync batch.'));
+    } finally {
+      setBatchDeleting(false);
     }
   };
 
@@ -353,6 +373,12 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
       onRefresh={refreshPeopleSync}
     />
   ) : null;
+
+  const unlinked = peopleSyncSettings.unlinkedActiveRegulars;
+  const needsSetup = peopleSyncSettings.authoritativeRulesConfirmed === false;
+  const showRegularsReview = peopleSyncStatus === 'known'
+    && peopleSyncSettings.authorityProvider === 'planning_center' && !peopleSyncSettings.pendingAuthorityProvider
+    && (needsSetup || (peopleSyncSettings.authoritativeRulesConfirmed === true && !!unlinked));
 
   return (
     <div>
@@ -517,6 +543,15 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
                   </div>
                 )}
 
+                {showRegularsReview && <section aria-label="Planning Center regulars" className="mt-4 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100">
+                  {needsSetup && <h3 className="font-semibold">Finish setting up Planning Center</h3>}
+                  {unlinked != null && unlinked > 0 && <p>{unlinked === 1 ? "1 regular isn't" : `${unlinked} regulars aren't`} linked to Planning Center.{' '}
+                    {!needsSetup && "They won't be archived automatically until you decide."}</p>}
+                  <button type="button" onClick={() => navigate('/app/settings/integrations/planning-center/setup-review')} className="font-semibold underline">
+                    {needsSetup ? 'Finish setup' : 'Review them'}
+                  </button>
+                </section>}
+
                 {canReviewIntegration && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-green-200 bg-green-50 p-4 dark:border-green-800 dark:bg-green-950/20">
                   <p className="text-sm text-gray-700 dark:text-gray-200">Review people and attendance-list changes across all enabled lists together.</p>
                   <button type="button" onClick={() => navigate('/app/settings/integrations/planning-center/review')}
@@ -541,6 +576,7 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
                 </div>
 
                 {batchesError && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{batchesError}</p>}
+                {pendingRemoval && <div key={pendingRemoval.id}><LastListRemovalReview review={pendingRemoval} reload={reloadAfterBatchMutation} /></div>}
                 {batchNotice && <p role="status" className="mt-2 text-sm text-green-700 dark:text-green-300">{batchNotice}</p>}
                 {batchesLoading && <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">Loading lists…</p>}
 
@@ -586,7 +622,7 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
                             aria-expanded={editingBatchId === batch.id} onClick={() => setEditingBatch(batch)}
                             className="text-sm underline text-gray-600 dark:text-gray-300">Edit</button>
                           {batch.needsSourceReview && !batch.initialSourceReviewPending && <button type="button" onClick={() => void discardDraft(batch.id)} className="text-sm underline text-gray-600 dark:text-gray-300">Discard source draft</button>}
-                          <button type="button" onClick={() => deleteBatch(batch.id)} className="text-sm underline text-red-600 dark:text-red-400">Delete</button>
+                          <button type="button" onClick={() => void requestDeleteBatch(batch)} className="text-sm underline text-red-600 dark:text-red-400">Delete</button>
                         </div>
                       </div>
                       {editingBatchId === batch.id && (
@@ -627,6 +663,7 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
                 )}
               </div>
 
+              <PlanningCenterRunHistory revision={historyRevision} />
       {peopleSourceControl}
       {peopleSyncStatus === 'known' && peopleSyncSettings.authorityProvider === 'planning_center' && (
         <PeopleEditingLockControl settings={peopleSyncSettings} onRefresh={refreshPeopleSync} />
@@ -755,6 +792,35 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
                 Disconnect
               </button>}
             </div>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        isOpen={batchPendingDelete !== null}
+        onClose={() => { if (!batchDeleting) setBatchPendingDelete(null); }}
+      >
+        <div className="relative bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full mx-4 p-6">
+          <h3 className="text-lg font-medium text-gray-900 dark:text-gray-100">Delete this list?</h3>
+          {batchPendingDelete?.loading ? (
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">Checking who is only on this list…</p>
+          ) : batchPendingDelete?.onlyOnThisList === null ? (
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">The number of people only on this list is unknown.</p>
+          ) : batchPendingDelete && batchPendingDelete.onlyOnThisList > 0 ? (
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+              {batchPendingDelete.onlyOnThisList} {batchPendingDelete.onlyOnThisList === 1 ? 'person is' : 'people are'} only on this list.
+            </p>
+          ) : (
+            <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">No one is only on this list.</p>
+          )}
+          {peopleSyncSettings.authorityProvider === 'planning_center' && peopleSyncSettings.authoritativeRulesConfirmed && (
+            <p className="mt-2 text-sm">{modernBatches.filter(batch => batch.enabled).length === 1 && batchPendingDelete?.batch.enabled
+              ? 'Removing your final list holds linked regulars for review. You choose who to archive after removal.'
+              : 'Regulars on no remaining list are eligible for archiving at the next sync. Large changes require review.'}</p>
+          )}
+          <div className="mt-6 flex gap-3">
+            <button type="button" disabled={batchDeleting} onClick={() => setBatchPendingDelete(null)} className="flex-1 inline-flex justify-center items-center px-4 py-2 border border-gray-300 shadow-sm text-sm font-medium rounded-md text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-700 hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-50">Cancel</button>
+            <button type="button" disabled={batchDeleting || batchPendingDelete?.loading} onClick={() => void confirmDeleteBatch()} className="flex-1 inline-flex justify-center items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-red-600 hover:bg-red-700 disabled:opacity-50">{batchDeleting ? 'Deleting…' : 'Delete list'}</button>
           </div>
         </div>
       </Modal>

@@ -150,7 +150,7 @@ function addReviewedFamilyActions(context) {
       rosterOwners.get(id).add(String(family.id));
     }
   }
-  function reciprocalRoster(family, allowUnknownOutsideScope = false) {
+  function reciprocalRoster(family, allowUnknownOutsideScope = false, allowConfirmedMultiple = allowUnknownOutsideScope) {
     const roster = family.householdMemberExternalIds;
     if (family.incompleteRoster || !validHouseholdRoster(roster)) return false;
     const listed = new Set(roster);
@@ -158,13 +158,14 @@ function addReviewedFamilyActions(context) {
       roster.every(id => {
         // Overlapping memberships are expected. They can corroborate a
         // no-op for other residents, never a move, new ownership or rename.
-        if (allowUnknownOutsideScope && input.confirmedMultiple?.has(id) &&
+        if (allowConfirmedMultiple && input.confirmedMultiple?.has(id) &&
             personFor(id)?.householdIds?.includes(String(family.id))) return true;
         if (rosterOwners.get(id)?.size !== 1 || input.householdVetoIds?.has(id)) return false;
         const ids = personFor(id)?.householdIds;
         // Included relatives often omit Person.households. That unknown is
-        // harmless only when checking an existing placement, never a move,
-        // rename or new family link. Explicit contradictions still veto it.
+        // harmless when checking an existing placement, or when linking a
+        // local family that already holds exactly the verified residents —
+        // never a move or rename. Explicit contradictions still veto it.
         if (allowUnknownOutsideScope && ids == null && !populationIds.has(id) && !linkedExternalIds.has(id)) return true;
         return Array.isArray(ids) && ids.length === 1 && String(ids[0]) === String(family.id);
       });
@@ -224,12 +225,18 @@ function addReviewedFamilyActions(context) {
     const familiesBeingLeft = new Set(differentMembers.map((move) => move.fromFamilyId).filter((id) => id != null));
     const separatesExcludedRelative = members.some((id) => !populationIds.has(id) &&
       familiesBeingLeft.has(localById.get(established.get(id))?.familyId));
-    const rosterAgrees = !input.automaticLinks || reciprocalRoster(family);
     const allMembers = familyMembers(family);
     const residentPairs = destinationFamily ? allMembers.filter(id => automaticallyPlaceable(id, externalFamilyId) &&
       localById.get(established.get(id))?.familyId === destinationFamily.id)
       .sort().map(id => ({ externalPersonId: id, individualId: established.get(id) })) : [];
     const verifiedResidents = destinationFamily && residentPairs.length === (residentsByFamily.get(destinationFamily.id) || []).length;
+    // A List that includes children but not their parents leaves the parents'
+    // own household memberships unknown. When an unlinked local family holds
+    // exactly the verified residents and nobody moves, those unknown outside
+    // relatives cannot be claimed by the link, so they must not block it.
+    const exactUnlinkedFamily = !linked.length && destinationFamily && !differentMembers.length && verifiedResidents;
+    const rosterAgrees = !input.automaticLinks || reciprocalRoster(family) ||
+      (exactUnlinkedFamily && reciprocalRoster(family, true, false));
     const canInferLink = !input.automaticLinks || linkedFamily || verifiedResidents;
     const previousConflict = plan.familyConflicts.find((action) => action.externalFamilyId === externalFamilyId);
     if (input.automaticLinks && linkedFamily && !differentMembers.length && !unresolved.length &&

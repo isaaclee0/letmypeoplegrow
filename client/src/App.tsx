@@ -201,6 +201,14 @@ function App() {
                     }
                   />
                   <Route
+                    path="settings/integrations/planning-center/setup-review"
+                    element={
+                      <RoleProtectedRoute allowedRoles={['admin']}>
+                        <PeopleSyncBatchReviewPage integrationWide setupReview />
+                      </RoleProtectedRoute>
+                    }
+                  />
+                  <Route
                     path="settings/integrations/planning-center/review"
                     element={
                       <RoleProtectedRoute allowedRoles={['admin']}>

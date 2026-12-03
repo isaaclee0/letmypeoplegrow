@@ -6,7 +6,7 @@ const matchReviewRepository = require('./matchReviewRepository');
 const reconciliationKeepRepository = require('./reconciliationKeepRepository');
 const householdChoiceRepository = require('./householdChoiceRepository');
 
-async function listLocalIndividuals(churchId) {
+async function listLocalIndividuals(churchId, provider) {
   const rows = await Database.queryForChurch(
     churchId,
     `SELECT id, first_name, last_name, people_type, family_id, is_child, is_active, planning_center_id
@@ -17,7 +17,7 @@ async function listLocalIndividuals(churchId) {
     id: Number(row.id),
     firstName: row.first_name,
     lastName: row.last_name,
-    peopleType: row.people_type,
+    peopleType: provider === 'planning_center' ? row.people_type ?? 'regular' : row.people_type,
     familyId: row.family_id === null || row.family_id === undefined ? null : Number(row.family_id),
     isChild: !!row.is_child,
     isActive: !!row.is_active,
@@ -76,7 +76,7 @@ function createLocalProjectionStateLoader({
   return async function loadLocalProjectionState(churchId, provider) {
     const [individuals, families, personLinks, familyLinks, gatheringMemberships, matchReviewState, reconciliationKeeps, householdPreferences] =
       await Promise.all([
-        loadIndividuals(churchId),
+        loadIndividuals(churchId, provider),
         loadFamilies(churchId),
         listPersonLinks(churchId, provider),
         listFamilyLinks(churchId, provider),

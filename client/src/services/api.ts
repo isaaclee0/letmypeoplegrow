@@ -176,6 +176,28 @@ export interface EngagementDrilldownPage<Row> {
 export interface PeopleSyncApplyRequest<Operation extends 'people_sync' | 'authority_switch' = 'people_sync'> {
   reviewToken: PeopleReviewToken<Operation>;
   selections?: PeopleSyncSelections;
+  // Integration-wide Planning Center endpoints only: a setup review's
+  // previews and apply must send it, or the apply fails as SYNC_PLAN_STALE.
+  reviewTrigger?: 'setup_review';
+}
+
+// GET /integrations/planning-center/directory/search result row.
+export interface PlanningCenterRemovalReview {
+  id: string;
+  listName: string;
+  people: { individualId: number; name: string }[];
+}
+
+export interface PlanningCenterDirectoryPerson {
+  externalPersonId: string;
+  firstName: string | null;
+  lastName: string | null;
+  status: 'active' | 'inactive' | null;
+  isChild: boolean | null;
+  householdNames: string[];
+  linkedIndividualId: number | null;
+  linkedIndividualName: string | null;
+  onEnabledList: boolean | null;
 }
 
 // Mirrors the server's SYNC_BATCH_PREPARED guidance so stale bookmarked
@@ -963,8 +985,8 @@ export const individualsAPI = {
     
   delete: (id: number) => 
     api.delete(`/individuals/${id}`),
-  restore: (id: number) =>
-    api.post(`/individuals/${id}/restore`),
+  restore: (id: number, restoreAs?: 'local_visitor' | 'traveller_visitor') =>
+    restoreAs ? api.post(`/individuals/${id}/restore`, { restoreAs }) : api.post(`/individuals/${id}/restore`),
   permanentDelete: (id: number) =>
     api.delete(`/individuals/${id}/permanent`),
     
@@ -1264,21 +1286,45 @@ export const integrationsAPI = {
   disconnectPlanningCenter: () => api.post('/integrations/planning-center/disconnect'),
   // People sync (replaces the old browse/import flow)
   getPlanningCenterSyncBatches: () =>
-    api.get<{ success: true; batches: PeopleSyncBatch[] }>('/integrations/planning-center/sync-batches'),
+    api.get<{ success: true; batches: PeopleSyncBatch[]; pendingRemoval?: PlanningCenterRemovalReview }>('/integrations/planning-center/sync-batches'),
+  applyPlanningCenterRemoval: (reviewId: string, individualIds: number[]) =>
+    api.post<{ archived: number }>('/integrations/planning-center/list-removal-review/apply', { reviewId, individualIds }),
   createPlanningCenterSyncBatch: (data: PlanningCenterSyncBatchInput) =>
     api.post<{ success: true; batch: PeopleSyncBatch }>('/integrations/planning-center/sync-batches', data, { timeout: 120000 }),
   updatePlanningCenterSyncBatch: (id: number, data: PlanningCenterSyncBatchPatch) =>
     api.put(`/integrations/planning-center/sync-batches/${id}`, data, { timeout: 120000 }),
+  getPlanningCenterBatchRemovalImpact: (id: number) =>
+    api.get<{ onlyOnThisList: number | null }>(`/integrations/planning-center/sync-batches/${id}/removal-impact`),
   deletePlanningCenterSyncBatch: (id: number) =>
     api.delete(`/integrations/planning-center/sync-batches/${id}`),
   getPlanningCenterSyncPlan: () =>
     planningCenterReviewRequest<PeopleSyncReview>('/integrations/planning-center/sync/plan'),
   previewPlanningCenterSyncLinkCorrections: (
-    data: { baseReviewToken: PeopleReviewToken<'people_sync'>; linkCorrections: Record<string, EstablishedLinkCorrection> },
+    data: {
+      baseReviewToken: PeopleReviewToken<'people_sync'>;
+      linkCorrections: Record<string, EstablishedLinkCorrection>;
+      reviewTrigger?: 'setup_review';
+    },
   ) => planningCenterReviewRequest<PeopleSyncCorrectionPreview>('/integrations/planning-center/sync/preview-link-corrections', data),
   previewPlanningCenterSyncHouseholdChoices: (
-    data: { baseReviewToken: PeopleReviewToken<'people_sync'>; householdChoices: HouseholdChoiceEdits },
+    data: {
+      baseReviewToken: PeopleReviewToken<'people_sync'>;
+      householdChoices: HouseholdChoiceEdits;
+      reviewTrigger?: 'setup_review';
+    },
   ) => planningCenterReviewRequest<PeopleSyncCorrectionPreview>('/integrations/planning-center/sync/preview-household-choices', data),
+  // Standalone "finish setting up" review: the integration-wide plan plus a
+  // decision step for every regular not found in Planning Center. Polled
+  // like the ordinary background review (202 + jobId).
+  startPlanningCenterSetupReview: () =>
+    planningCenterReviewRequest<PeopleSyncReview>('/integrations/planning-center/setup-review', {}),
+  searchPlanningCenterDirectory: (q: string) =>
+    api.get<{ results: PlanningCenterDirectoryPerson[]; fetchedAt: string | null }>(
+      '/integrations/planning-center/directory/search', { params: { q } }),
+  refreshPlanningCenterDirectory: () =>
+    api.post<{ count: number; fetchedAt: string }>('/integrations/planning-center/directory/refresh', undefined, { timeout: 120000 }),
+  linkPlanningCenterPerson: (individualId: number, externalPersonId: string) =>
+    api.post<{ linked: true }>('/integrations/planning-center/links', { individualId, externalPersonId }),
   applyPlanningCenterSync: (data: PeopleSyncApplyRequest<'people_sync'>) =>
     planningCenterReviewRequest<PeopleSyncApplyResult>('/integrations/planning-center/sync/apply', data),
   getPlanningCenterBatchPlan: (id: number, opts?: { force?: boolean }) =>
@@ -1377,9 +1423,9 @@ export const peopleSyncAPI = {
       '/integrations/people-sync/people-authority/disable',
     ),
 
-  getRuns: (limit?: number) =>
+  getRuns: (limit?: number, provider?: SyncProvider) =>
     api.get<{ success: true; runs: PeopleSyncRun[] }>('/integrations/people-sync/runs', {
-      params: limit ? { limit } : {},
+      params: { ...(limit ? { limit } : {}), ...(provider ? { provider } : {}) },
     }),
 
   // "Ask again" for a household or attendance-list difference an admin chose

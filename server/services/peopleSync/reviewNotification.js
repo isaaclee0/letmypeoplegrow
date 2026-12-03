@@ -18,7 +18,6 @@
 // so a follow-up notification would just be noise).
 const crypto = require('node:crypto');
 const Database = require('../../config/database');
-const runRepository = require('./runRepository');
 
 const PROVIDER_LABELS = { planning_center: 'Planning Center', elvanto: 'Elvanto' };
 const NOTIFIABLE_ROLES = ['admin', 'coordinator'];
@@ -45,13 +44,12 @@ function hasAnyPending(counts) {
   return Object.values(counts).some((value) => value > 0);
 }
 
-// Hashes the STABLE provider + pending-count object only — never a person
-// name, run id, or timestamp — so the fingerprint is a pure function of
-// "what does this notification say", matching the de-dup rule: identical
-// pending counts for the same provider never re-notify; any change does.
-function fingerprintFor(provider, counts) {
-  const payload = JSON.stringify({ provider, counts });
-  return crypto.createHash('sha256').update(payload).digest('hex');
+// Include identities only for held off-list archives. Other providers and
+// review buckets retain their existing count-based notification identity.
+function fingerprintFor(provider, counts, heldArchiveIds) {
+  const identities = provider === 'planning_center' && heldArchiveIds?.length
+    ? { heldArchiveIds: [...new Set(heldArchiveIds)].sort() } : {};
+  return crypto.createHash('sha256').update(JSON.stringify({ provider, counts, ...identities })).digest('hex');
 }
 
 function pluralize(count, singular, plural) {
@@ -65,6 +63,7 @@ function pluralize(count, singular, plural) {
 function buildReviewMessage(provider, counts) {
   const label = providerLabel(provider);
   const parts = [];
+  if (counts.archive) parts.push(pluralize(counts.archive, 'proposed archive', 'proposed archives'));
   if (counts.ambiguousPeople) parts.push(pluralize(counts.ambiguousPeople, 'person match', 'person matches'));
   if (counts.familyConflicts) parts.push(pluralize(counts.familyConflicts, 'family conflict', 'family conflicts'));
   if (counts.unmatchedLocalRegulars) {
@@ -76,62 +75,44 @@ function buildReviewMessage(provider, counts) {
   return `${label} sync has ${detail} in Settings → Integrations.`;
 }
 
-/**
- * notifyReviewRequired({ churchId, provider, runId, counts })
- *
- * De-duplicated by provider and unchanged pending counts: a fresh SHA-256
- * fingerprint of `{ provider, counts }` is compared against the most
- * recent fingerprint recorded for this church+provider across ALL runs
- * (runRepository.findLatestReviewNotificationFingerprint) — not scoped to
- * one batch, matching "de-duplicated by provider" verbatim. When the
- * fingerprint is unchanged, no new notification rows are created (though
- * this run is still tagged with the same fingerprint for audit
- * continuity). When it differs (including "no prior notification at
- * all"), one notification is created per active admin/coordinator and the
- * new fingerprint is recorded on this run.
- */
-async function notifyReviewRequired({ churchId, provider, runId, counts }) {
+// Claim the fingerprint and insert every recipient's notification together.
+async function notifyReviewRequired({ churchId, provider, runId, counts, heldArchiveIds }) {
   if (!churchId) throw new Error('notifyReviewRequired requires a churchId');
   if (!provider) throw new Error('notifyReviewRequired requires a provider');
 
   const safeCounts = stableCounts(counts);
   if (!hasAnyPending(safeCounts)) return { notified: false, adminCount: 0 };
-
-  const fingerprint = fingerprintFor(provider, safeCounts);
-  const previousFingerprint = await runRepository.findLatestReviewNotificationFingerprint(churchId, provider);
-
-  if (fingerprint === previousFingerprint) {
+  const fingerprint = fingerprintFor(provider, safeCounts, heldArchiveIds);
+  return Database.transactionForChurch(churchId, async conn => {
+    const [latest] = await conn.query(
+      `SELECT review_notification_fingerprint FROM people_sync_runs
+        WHERE church_id = ? AND provider = ? AND (review_notification_fingerprint IS NOT NULL
+          OR (? = 1 AND trigger = 'scheduled' AND status = 'applied'))
+        ORDER BY id DESC LIMIT 1`, [churchId, provider, provider === 'planning_center' && heldArchiveIds?.length ? 1 : 0]);
     if (runId) {
-      // Best-effort continuity tag only — dedup correctness above does not
-      // depend on this write succeeding (the comparison already used the
-      // most recent existing fingerprint regardless of which run it lives
-      // on), so a failure here must never surface as a notify failure.
-      await runRepository.setReviewNotificationFingerprint(runId, churchId, provider, fingerprint).catch(() => {});
+      const [run] = await conn.query(
+        'SELECT review_notification_fingerprint FROM people_sync_runs WHERE church_id = ? AND provider = ? AND id = ?',
+        [churchId, provider, runId]);
+      if (!run) throw new Error('Run is not available for this church and provider');
+      if (run.review_notification_fingerprint === fingerprint) return { notified: false, adminCount: 0 };
+      await conn.query(
+        'UPDATE people_sync_runs SET review_notification_fingerprint = ? WHERE church_id = ? AND provider = ? AND id = ?',
+        [fingerprint, churchId, provider, runId]);
     }
-    return { notified: false, adminCount: 0 };
-  }
+    if (latest?.review_notification_fingerprint === fingerprint) return { notified: false, adminCount: 0 };
 
-  const admins = await Database.queryForChurch(
-    churchId,
-    `SELECT id FROM users WHERE role IN (${NOTIFIABLE_ROLES.map(() => '?').join(',')}) AND is_active = 1 AND church_id = ?`,
-    [...NOTIFIABLE_ROLES, churchId]
-  );
-  const message = buildReviewMessage(provider, safeCounts);
-  const title = `${providerLabel(provider)} sync needs your review`;
-  for (const admin of admins) {
-    await Database.queryForChurch(
-      churchId,
-      `INSERT INTO notifications (user_id, title, message, notification_type, church_id)
-       VALUES (?, ?, ?, 'system', ?)`,
-      [admin.id, title, message, churchId]
-    );
-  }
-
-  if (runId) {
-    await runRepository.setReviewNotificationFingerprint(runId, churchId, provider, fingerprint);
-  }
-
-  return { notified: true, adminCount: admins.length };
+    const admins = await conn.query(
+      `SELECT id FROM users WHERE role IN (${NOTIFIABLE_ROLES.map(() => '?').join(',')}) AND is_active = 1 AND church_id = ?`,
+      [...NOTIFIABLE_ROLES, churchId]);
+    const message = buildReviewMessage(provider, safeCounts);
+    const title = `${providerLabel(provider)} sync needs your review`;
+    for (const admin of admins) {
+      await conn.query(
+        `INSERT INTO notifications (user_id, title, message, notification_type, church_id)
+         VALUES (?, ?, ?, 'system', ?)`, [admin.id, title, message, churchId]);
+    }
+    return { notified: true, adminCount: admins.length };
+  });
 }
 
 module.exports = { notifyReviewRequired, buildReviewMessage };

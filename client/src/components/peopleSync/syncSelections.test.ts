@@ -4,6 +4,7 @@ import {
   initializeSyncSelectionState,
   incompleteIdentityExternalIds,
   initializeIdentityDecisions,
+  notFoundReviewState,
 } from './syncSelections';
 import type { PeopleSyncPlan, PeopleSyncPlanSummary, PeopleSyncReview } from './types';
 
@@ -120,6 +121,23 @@ function reviewWithIdentityContext(): PeopleSyncReview {
 }
 
 describe('buildSyncSelections', () => {
+  it('counts accepted identities once and requires a choice if every suggestion for a regular is rejected', () => {
+    const review = reviewWithIdentityContext();
+    review.plan.conditionalNotFoundRegulars = [
+      { id: 'maybe-10', group: 'not_in_pco', individualId: 10, externalPersonId: null, pendingExternalIds: ['ext-accept', 'ext-ambiguous'] },
+    ];
+    review.plan.unmatchedLocalRegulars = [{ id: 'row-12', group: 'not_in_pco', individualId: 12, externalPersonId: null }];
+    const state = initializeSyncSelectionState(review);
+    state.identityDecisions['ext-create'] = { outcome: 'link', individualId: 12 };
+    expect(notFoundReviewState(review.plan, state)).toMatchObject({ rows: [], pending: false, decisions: {} });
+    state.identityDecisions['ext-accept'] = { outcome: 'defer' };
+    expect(notFoundReviewState(review.plan, state)).toMatchObject({ rows: [], pending: true });
+    state.identityDecisions['ext-ambiguous'] = { outcome: 'link', individualId: 11 };
+    expect(notFoundReviewState(review.plan, state)).toMatchObject({ rows: [{ individualId: 10 }], pending: false, undecided: true });
+    state.notFoundDecisions['10'] = { action: 'keep_visitor' };
+    expect(notFoundReviewState(review.plan, state)).toMatchObject({ decisions: { '10': { action: 'keep_visitor' } }, undecided: false });
+  });
+
   it('initializes empty link corrections for each refreshed review state', () => {
     const review = reviewWithIdentityContext();
     const first = initializeSyncSelectionState(review);
