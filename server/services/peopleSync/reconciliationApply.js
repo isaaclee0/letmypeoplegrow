@@ -79,16 +79,21 @@ async function assertEstablishedMembership(conn, { churchId, provider, plan, acc
   }
 }
 
-// An admin approving held off-list archives in a signed review, while an
+// An admin approving every held off-list archive in a signed review, while an
 // enabled list reads empty, confirms that list is meant to be empty. Leaving
-// them for now (applying without approving) does not. assertEstablishedMembership
-// has already verified this run's reads for every approved held archive.
+// any of them for now keeps the suspicion: while a list's empty read is
+// pending, every off-list archive is held, and the ones left could be that
+// list's former members. (Those members can't be told apart here: the empty
+// read already replaced the list's recorded membership.)
+// assertEstablishedMembership has already verified this run's reads for every
+// approved held archive.
 async function confirmApprovedEmptyLists(conn, { churchId, provider, plan, accepted, unattended, reviewedApply, archiveEvidence }) {
   if (unattended || !reviewedApply || provider !== 'planning_center') return;
-  const approved = (plan.archive || []).some(action => action.reason === 'outside_all_sync_sources' && !action.automatic &&
-    action.archiveHoldReason && accepted.acceptedArchiveIndividualIds.has(action.individualId));
+  const held = (plan.archive || []).filter(action => action.reason === 'outside_all_sync_sources' && !action.automatic &&
+    action.archiveHoldReason);
   const reads = archiveEvidence?.memberIdsByBatch;
-  if (!approved || !(reads instanceof Map)) return;
+  if (!held.length || held.some(action => !accepted.acceptedArchiveIndividualIds.has(action.individualId)) ||
+      !(reads instanceof Map)) return;
   for (const [batchId, memberIds] of reads) {
     if (memberIds?.size) continue;
     await conn.query(

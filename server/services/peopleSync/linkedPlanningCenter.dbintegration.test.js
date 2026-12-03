@@ -835,6 +835,22 @@ test('approving the held archives clears the empty-read flag', async () => withT
   assert.equal(next.counts.archive, 1);
 }));
 
+test('approving one held archive while leaving another keeps the empty-read flag', async () => withTestChurchDb(async churchId => {
+  const f = await emptyingList(churchId, { populatedFirst: true });
+  f.lists.pm = ['one'];
+  await f.scheduled();
+  const since = await f.pending();
+  const held = await f.allReview();
+  assert.deepEqual(held.plan.archive.map(a => a.individualId).sort(), [2, 3]);
+  const partial = await f.allApply(held.reviewToken, { ...selections, acceptArchiveIndividualIds: [3] });
+  assert.equal(partial.applied.archive, 1);
+  assert.equal(await f.pending(), since);
+  const next = await f.scheduled();
+  assert.equal(next.status, 'review_required');
+  assert.equal(next.counts.archive, 0);
+  assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=2'), [{ is_active: 1 }]);
+}));
+
 test('leave for now keeps the flag', async () => withTestChurchDb(async churchId => {
   const f = await emptyingList(churchId, { populatedFirst: true });
   await f.scheduled();
