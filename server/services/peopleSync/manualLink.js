@@ -61,10 +61,12 @@ async function linkPerson(churchId, { individualId, externalPersonId, actorUserI
       'DELETE FROM people_sync_batch_identity_projection_items WHERE church_id = ? AND provider = ? AND external_person_id = ?',
       [churchId, provider, externalPersonId]);
     const audit = await conn.query(
-      `INSERT INTO audit_log (user_id, action, entity_type, entity_id, new_values, church_id)
-       SELECT id, 'LINK_PLANNING_CENTER_PERSON', 'individuals', ?, ?, church_id
+      // table_name/record_id match the sync's own audit rows so per-person
+      // history finds manual links; entity_* is kept for existing readers.
+      `INSERT INTO audit_log (user_id, action, entity_type, entity_id, table_name, record_id, new_values, church_id)
+       SELECT id, 'LINK_PLANNING_CENTER_PERSON', 'individuals', ?, 'individuals', ?, ?, church_id
          FROM users WHERE church_id = ? AND id = ? AND role = 'admin'`,
-      [individualId, JSON.stringify({ externalPersonId }), churchId, actorUserId]);
+      [individualId, individualId, JSON.stringify({ externalPersonId }), churchId, actorUserId]);
     if (audit.affectedRows !== 1) throw new ManualLinkError(403, 'PCO_LINK_ADMIN_REQUIRED', 'A church administrator must make this link.');
     return { linked: true };
   }, { immediate: true });

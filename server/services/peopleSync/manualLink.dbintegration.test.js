@@ -77,9 +77,12 @@ test('concurrent admin requests claim one identity once, audit the winner, and s
         [{ individual_id: winner + 1, link_source: 'manual' }]);
       assert.deepEqual(await query("SELECT id FROM individuals WHERE church_id = ? AND planning_center_id = 'p1'", churchId),
         [{ id: winner + 1 }]);
-      const [audit] = await query("SELECT user_id, entity_id, new_values FROM audit_log WHERE church_id = ? AND action = 'LINK_PLANNING_CENTER_PERSON'", churchId);
+      const [audit] = await query("SELECT user_id, entity_id, table_name, record_id, new_values FROM audit_log WHERE church_id = ? AND action = 'LINK_PLANNING_CENTER_PERSON'", churchId);
       assert.equal(audit.user_id, 8 + winner);
       assert.equal(audit.entity_id, winner + 1);
+      // Per-person history reads sync audit rows by table_name/record_id.
+      assert.equal(audit.table_name, 'individuals');
+      assert.equal(audit.record_id, winner + 1);
       assert.deepEqual(JSON.parse(audit.new_values), { externalPersonId: 'p1' });
       await assert.rejects(() => orchestrator.applyReviewed({ ...input, reviewToken: review.reviewToken,
         selections: { decisionContractVersion: 2, identityDecisions: {} } }, deps), { code: 'SYNC_PLAN_STALE', status: 409 });
