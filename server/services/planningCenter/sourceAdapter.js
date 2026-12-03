@@ -128,6 +128,23 @@ function observePersonEvidence(envelope, observations) {
   }
 }
 
+// PCO reports a collection's size on its first page. A page chain that yields
+// a different number of distinct people was truncated or shifted mid-read, so
+// it must not be treated as the whole roster (it drives automatic archives).
+// Without a reported total the chain itself is the only evidence available.
+function firstPageTotalCount(envelope, pageNumber, current) {
+  if (pageNumber !== 1) return current;
+  const total = envelope && envelope.meta && envelope.meta.total_count;
+  return Number.isInteger(total) && total >= 0 ? total : null;
+}
+
+function assertCollectedTotal(totalCount, memberIds) {
+  if (totalCount !== null && totalCount !== memberIds.size) {
+    throw new PcoSourceError('Planning Center returned fewer or more people than it reported', 'SYNC_SOURCE_INCOMPLETE',
+      { expected: totalCount, received: memberIds.size });
+  }
+}
+
 async function fetchPlanningCenterSourceSnapshot(options = {}) {
   const sourceKind = options.sourceKind;
   const sourceExternalId = options.sourceExternalId === null || options.sourceExternalId === undefined
@@ -148,7 +165,9 @@ async function fetchPlanningCenterSourceSnapshot(options = {}) {
   const personStates = new Map();
   const memberUrl = `${API}/lists/${encodeURIComponent(sourceExternalId)}/people?per_page=100&include=households.people,field_data`;
 
-  await client.getAll(memberUrl, async (envelope) => {
+  let totalCount = null;
+  await client.getAll(memberUrl, async (envelope, pageNumber) => {
+    totalCount = firstPageTotalCount(envelope, pageNumber, totalCount);
     observePersonEvidence(envelope, personStates);
     const fieldDataById = new Map();
     const pageMembers = Array.isArray(envelope.data) ? envelope.data : [];
@@ -167,6 +186,7 @@ async function fetchPlanningCenterSourceSnapshot(options = {}) {
     }
   });
 
+  assertCollectedTotal(totalCount, memberIds);
   // An included context Person can be observed before it appears as a source
   // member on a later page. Source membership always wins that race.
   for (const memberId of memberIds) contextById.delete(memberId);
@@ -199,7 +219,9 @@ async function fetchPlanningCenterAllSnapshot(options = {}) {
   const personStates = new Map();
 
   const include = options.includeFieldData === false ? 'households.people' : 'households.people,field_data';
-  await client.getAll(`${API}/people?per_page=100&include=${include}`, async (envelope) => {
+  let totalCount = null;
+  await client.getAll(`${API}/people?per_page=100&include=${include}`, async (envelope, pageNumber) => {
+    totalCount = firstPageTotalCount(envelope, pageNumber, totalCount);
     observePersonEvidence(envelope, personStates);
     const fieldDataById = new Map();
     const pageMembers = Array.isArray(envelope.data) ? envelope.data : [];
@@ -218,6 +240,7 @@ async function fetchPlanningCenterAllSnapshot(options = {}) {
     }
   });
 
+  assertCollectedTotal(totalCount, memberIds);
   for (const memberId of memberIds) contextById.delete(memberId);
   const memberRawPeople = [...membersById.values()].sort((left, right) => String(left.id).localeCompare(String(right.id)));
   const contextRawPeople = [...contextById.values()]
