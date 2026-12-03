@@ -7,7 +7,7 @@ import SyncPlanSections, { deriveSyncPlanView } from './SyncPlanSections';
 import ReconciliationDecisions, { reconciliationCounts } from './ReconciliationDecisions';
 import UnresolvedLinkWarnings, { unresolvedLinkedPeople } from './UnresolvedLinkWarnings';
 import { withoutCoveredHouseholdWarnings } from './HouseholdChoiceEditor';
-import NotFoundRegularsStep from './NotFoundRegularsStep';
+import NotFoundRegularsStep, { LinkedOffListPreview } from './NotFoundRegularsStep';
 import OutsideSourceArchiveDecisions from './OutsideSourceArchiveDecisions';
 import GatheringReviewFilter, { filterGatheringReview, reviewGatherings, type ReviewGathering } from './GatheringReviewFilter';
 import {
@@ -889,6 +889,7 @@ function SafeSyncReview({
             ...previous, notFoundDecisions: { ...previous.notFoundDecisions, [id]: decision },
           }))} />}
         {setupReview && notFound.conflict && <p role="alert">The same Planning Center person is selected more than once. Change one of the links before applying.</p>}
+        {setupReview && !unsafeReview && <LinkedOffListPreview rows={plan.linkedOffListPreview || []} people={directory} />}
 
         {!isPeopleImport && establishedLinksReadOnly && reviewContext && Object.keys(reviewContext.establishedLinks || {}).length > 0 && (
           <LegacySection title="Already linked (read-only)" count={Object.keys(reviewContext.establishedLinks || {}).length}>

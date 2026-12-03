@@ -16,6 +16,7 @@
 // to that suggestion's own section.
 
 const { buildIdentityIndex, uniqueExactNameMatch } = require('./outsideSourceReview');
+const { uniquePlanningCenterLinks } = require('./linkedPlanningCenter');
 
 const localId = (value) => Number.isSafeInteger(value) && value > 0 ? value : null;
 const externalId = (value) => value == null || String(value).trim() === '' ? null : String(value);
@@ -69,4 +70,28 @@ function classifyUnlinkedRegulars({
   return rows;
 }
 
-module.exports = { classifyUnlinkedRegulars, pendingSuggestionsByIndividual };
+// Active regulars with an established link to a Planning Center person who is
+// active there but on none of the reviewed lists. Once the rules are confirmed
+// the first sync archives them (plan.js outside_all_sync_sources), so the
+// turn-on and setup reviews list them read-only. They are not decisions:
+// lists are the only way to stay a regular. Pure.
+function linkedOffListRegulars({
+  churchId, individuals = [], personLinks = [], directorySnapshot = null, lifecycleStates = null,
+  memberExternalIds = new Set(), excludedIndividualIds = new Set(),
+} = {}) {
+  const members = new Set([...(memberExternalIds || [])].map(externalId).filter(Boolean));
+  const directoryStates = new Map(directorySnapshot?.complete === true
+    ? asArray(directorySnapshot.people).map((person) => [String(person?.id), person?.state]) : []);
+  const locals = new Map(asArray(individuals).map((person) => [person?.id, person]));
+  const rows = [];
+  for (const [externalPersonId, individualId] of uniquePlanningCenterLinks({ churchId, individuals, personLinks })) {
+    const person = locals.get(individualId);
+    const state = directoryStates.get(externalPersonId) ?? lifecycleStates?.get?.(externalPersonId);
+    if (!person || person.peopleType !== 'regular' || !isActive(person) || members.has(externalPersonId) ||
+        state !== 'active' || excludedIndividualIds.has(individualId)) continue;
+    rows.push({ individualId, externalPersonId });
+  }
+  return rows.sort((left, right) => left.individualId - right.individualId);
+}
+
+module.exports = { classifyUnlinkedRegulars, linkedOffListRegulars, pendingSuggestionsByIndividual };

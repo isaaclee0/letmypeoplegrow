@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { integrationsAPI } from '../../services/api';
-import NotFoundRegularsStep from './NotFoundRegularsStep';
+import NotFoundRegularsStep, { LinkedOffListPreview } from './NotFoundRegularsStep';
 import type { NotFoundDecision, UnmatchedLocalRegularAction } from './types';
 
 vi.mock('../../services/api', () => ({
@@ -47,5 +47,24 @@ describe('Not-found choices', () => {
     fireEvent.click(unmatched.getByLabelText('Keep as visitor'));
     expect(onDecision).toHaveBeenLastCalledWith(1, { action: 'keep_visitor' });
     expect(unmatched.queryByText(/archived at the next sync/)).toBeNull();
+  });
+});
+
+describe('Linked people on none of your lists', () => {
+  it('lists who the first sync will archive, read-only', () => {
+    render(<LinkedOffListPreview rows={[{ individualId: 5, externalPersonId: 'lee' }]}
+      people={{ external: { lee: { firstName: 'Lee', lastName: 'Linked' } }, local: { '5': { firstName: 'Lee', lastName: 'Local' } } }} />);
+    const section = screen.getByRole('region', { name: 'Linked people on none of your lists' });
+    expect(within(section).getByRole('heading', { name: 'Linked people on none of your lists' })).toBeInTheDocument();
+    expect(section).toHaveTextContent("These people are linked to Planning Center but aren't on any of your lists, so they'll be archived at the first sync unless you add them to a list in Planning Center.");
+    expect(within(section).getByText('Lee Local')).toBeInTheDocument();
+    expect(within(section).queryAllByRole('radio')).toHaveLength(0);
+    expect(within(section).queryAllByRole('checkbox')).toHaveLength(0);
+    expect(within(section).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('renders nothing when there is nobody to show', () => {
+    const { container } = render(<LinkedOffListPreview rows={[]} people={{ external: {}, local: {} }} />);
+    expect(container).toBeEmptyDOMElement();
   });
 });

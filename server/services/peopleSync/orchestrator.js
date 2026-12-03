@@ -48,7 +48,7 @@ const { validateAndProjectLinkCorrections } = require('./linkCorrections');
 const { projectHouseholdChoices, decorateHouseholdChoicePlan, canonicalHouseholdChoices } = require('./householdChoices');
 const { holdUnsafeArchives, holdActionsWithoutMembership, emptyReadPendingAfter, unconfirmedEmptyListIds } = require('./archiveGuardrails');
 const { addOutsideSourceArchiveProposals } = require('./outsideSourceReview');
-const { classifyUnlinkedRegulars, pendingSuggestionsByIndividual } = require('./notFoundRegulars');
+const { classifyUnlinkedRegulars, linkedOffListRegulars, pendingSuggestionsByIndividual } = require('./notFoundRegulars');
 const { applyPeopleSyncPlan, validateSelections, isReviewTokenApplied } = require('./apply');
 const {
   digestPlan, digestReviewToken, createReviewToken, verifyReviewToken, verifyReviewTokenLineage,
@@ -470,6 +470,7 @@ function sanitizePlanForReview(plan, externalPeople = [], localPeople = [], exte
   if (plan.householdChoices) sanitized.householdChoices = plan.householdChoices;
   if (plan.reviewTrigger) sanitized.reviewTrigger = plan.reviewTrigger;
   if (plan.conditionalNotFoundRegulars) sanitized.conditionalNotFoundRegulars = plan.conditionalNotFoundRegulars;
+  if (plan.linkedOffListPreview) sanitized.linkedOffListPreview = plan.linkedOffListPreview;
   if (plan.sourceContext) sanitized.sourceContext = plan.sourceContext;
   return sanitized;
 }
@@ -1309,16 +1310,28 @@ function needsNotFoundDirectory(input) {
 }
 
 // The not-found step replaces outside-list archive proposals for unlinked
-// people, so one person never appears twice. A turn-on also drops the
-// already-linked outside-list proposals: apply only accepts those in a
-// people_sync review, and a turn-on never produced them before it read the
-// full directory. memberExternalIds is every member read in this run across
-// the reviewed lists, draft or active (drafts become active on apply). If the
-// adapter cannot read a directory, every unlinked regular is not_in_pco, so
-// the step still requires a decision for each of them.
+// people, so one person never appears twice. Already-linked outside-list
+// proposals are dropped too: lists are the only way to stay a regular, so
+// there is nothing to decide. The first sync after these reviews archives
+// those people automatically, and the review lists them read-only in
+// linkedOffListPreview, which is neither a held bucket nor an apply action.
+// memberExternalIds is every member read in this run across the reviewed
+// lists, draft or active (drafts become active on apply). If the adapter
+// cannot read a directory, every unlinked regular is not_in_pco, so the step
+// still requires a decision for each of them.
 function addNotFoundRegulars(plan, acquired, personLinks, matchReviewState) {
-  plan.archive = plan.archive.filter((action) => action.reason !== 'outside_all_sync_sources' ||
-    (!action.linkRequired && acquired.trigger !== 'authority_switch'));
+  plan.archive = plan.archive.filter((action) => action.reason !== 'outside_all_sync_sources');
+  plan.linkedOffListPreview = linkedOffListRegulars({
+    churchId: acquired.churchId,
+    individuals: acquired.individuals,
+    personLinks,
+    directorySnapshot: acquired.directorySnapshot,
+    lifecycleStates: acquired.lifecycleStates,
+    memberExternalIds: acquired.seenMemberExternalIds,
+    // Someone this apply already archives (for example a PCO terminal state)
+    // is not left for the first sync.
+    excludedIndividualIds: new Set(plan.archive.map((action) => action.individualId)),
+  });
   const suggestions = pendingSuggestionsByIndividual(plan);
   const rows = classifyUnlinkedRegulars({
     individuals: acquired.individuals,
@@ -1420,6 +1433,7 @@ function computeProjectedPlan(acquired, correction, matcherResult, effectiveRevi
   const outsideIds = new Set([
     ...plan.archive.filter((action) => action.reason === 'outside_all_sync_sources').map((action) => action.externalPersonId),
     ...plan.unmatchedLocalRegulars.map((action) => action.externalPersonId).filter(Boolean),
+    ...(plan.linkedOffListPreview || []).map((row) => row.externalPersonId),
   ]);
   for (const person of acquired.directorySnapshot?.people || []) {
     if (outsideIds.has(String(person.id)) && !displayedIds.has(String(person.id))) externalPeople.push(person);

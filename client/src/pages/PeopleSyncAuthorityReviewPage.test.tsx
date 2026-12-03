@@ -1,5 +1,5 @@
 import React, { StrictMode } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
 import type { PeopleSyncPlan, PeopleSyncReview } from '../components/peopleSync/types';
@@ -143,6 +143,20 @@ describe('PeopleSyncAuthorityReviewPage', () => {
     expect(peopleSyncAPI.applyAuthority).toHaveBeenCalledTimes(1);
     expect(peopleSyncAPI.previewAuthority).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button', { name: 'Review and enable source of truth' })).not.toBeInTheDocument();
+  });
+
+  it('shows linked people on none of the lists read-only without blocking the turn-on', async () => {
+    vi.mocked(peopleSyncAPI.previewAuthority).mockResolvedValueOnce({ data: { success: true, ...review,
+      plan: { ...plan, linkedOffListPreview: [{ individualId: 12, externalPersonId: 'lee' }],
+        people: { external: {}, local: { '12': { firstName: 'Lee', lastName: 'Linked', family: { state: 'none' } } } } },
+    } } as never);
+    renderRoute('/app/settings/integrations/planning-center/authority-review?reason=first-batch');
+    const section = await screen.findByRole('region', { name: 'Linked people on none of your lists' });
+    expect(within(section).getByText('Lee Linked')).toBeVisible();
+    expect(section).toHaveTextContent("so they'll be archived at the first sync unless you add them to a list in Planning Center.");
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+    await waitFor(() => expect(peopleSyncAPI.applyAuthority).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(vi.mocked(peopleSyncAPI.applyAuthority).mock.calls[0])).not.toContain('lee');
   });
 
   it('requires a decision for an unmatched regular on turn-on', async () => {

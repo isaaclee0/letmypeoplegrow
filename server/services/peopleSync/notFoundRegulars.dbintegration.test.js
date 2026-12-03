@@ -88,6 +88,11 @@ test('turn-on reads the full directory and classifies every unlinked active regu
   assert.ok(pending.has(4), 'Mia is left to her own identity suggestion');
   // The not-found step replaces outside-list archive proposals on turn-on.
   assert.deepEqual(review.plan.archive.filter((action) => action.reason === 'outside_all_sync_sources'), []);
+  // Lee is linked but on no list: the first sync archives him, so the review
+  // shows him read-only rather than as a decision.
+  assert.deepEqual(review.plan.linkedOffListPreview, [{ individualId: 5, externalPersonId: 'lee' }]);
+  assert.equal(review.plan.people.local['5'].firstName, 'Lee');
+  assert.equal(review.plan.people.external.lee.lastName, 'Linked');
   assert.equal(review.summary.unmatchedLocalRegulars, 2);
   assert.ok(Object.hasOwn(review.plan.people.external, 'nora'), 'the off-list PCO person is in the review directory');
   const [run] = await runRepository.listRecentRuns(churchId, 'planning_center');
@@ -105,6 +110,8 @@ test('a turn-on review carrying not-found rows still verifies and applies agains
   }, deps);
   assert.equal(applied.status, 'applied');
   assert.deepEqual(await authority.getAuthority(churchId), { active: 'planning_center', pending: null });
+  // The read-only preview is not an action: the turn-on leaves Lee active.
+  assert.deepEqual(await person(churchId, 5), { isActive: true, peopleType: 'regular', planningCenterId: 'lee' });
 }));
 
 test('draft-only lists at authority_switch still classify an off-list directory match as in_pco_off_list', async () => withTestChurchDb(async (churchId) => {
@@ -143,12 +150,14 @@ test('a draft-only manual review still skips the directory read', async () => wi
   assert.deepEqual(review.plan.unmatchedLocalRegulars, []);
 }));
 
-test('setup review classifies unlinked regulars and keeps linked outside-list archive proposals', async () => withTestChurchDb(async (churchId) => {
+test('setup review classifies unlinked regulars and shows linked off-list regulars read-only', async () => withTestChurchDb(async (churchId) => {
   const { deps } = await fixture(churchId);
   const review = await orchestrator.buildReview({ churchId, provider: 'planning_center', batchId: null, trigger: 'setup_review' }, deps);
   assert.deepEqual(review.plan.unmatchedLocalRegulars, [offListRow(1, 'nora'), notFoundRow(2)]);
-  const outside = review.plan.archive.filter((action) => action.reason === 'outside_all_sync_sources');
-  assert.deepEqual(outside.map((action) => [action.individualId, action.linkRequired]), [[5, false]]);
+  // Lists are the only way to stay a regular, so a linked off-list regular is
+  // not a decision here: the first sync after setup archives him.
+  assert.deepEqual(review.plan.archive.filter((action) => action.reason === 'outside_all_sync_sources'), []);
+  assert.deepEqual(review.plan.linkedOffListPreview, [{ individualId: 5, externalPersonId: 'lee' }]);
   const [run] = await runRepository.listRecentRuns(churchId, 'planning_center');
   assert.equal(run.trigger, 'setup_review');
   assert.equal(run.status, 'review_required');

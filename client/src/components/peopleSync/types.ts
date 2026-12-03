@@ -440,6 +440,14 @@ export interface UnmatchedLocalRegularAction {
   externalPersonId: string | null;
 }
 
+// Turn-on and setup_review plans only: an active regular linked to a Planning
+// Center person who is on none of the lists. Read-only (not a decision or an
+// action); the first sync archives them. See notFoundRegulars.js.
+export interface LinkedOffListPreviewRow {
+  individualId: number;
+  externalPersonId: string;
+}
+
 // One decision per not-found row, keyed by individualId in
 // selections.notFoundDecisions. `link` is only valid for not_in_pco rows.
 export type NotFoundDecision =
@@ -634,6 +642,7 @@ export interface PeopleSyncPlan {
   familyConflicts: FamilyConflictAction[];
   unmatchedLocalRegulars: UnmatchedLocalRegularAction[];
   conditionalNotFoundRegulars?: Array<UnmatchedLocalRegularAction & { pendingExternalIds: string[] }>;
+  linkedOffListPreview?: LinkedOffListPreviewRow[];
   skipped: SkippedAction[];
   // Signed: present only on a standalone Planning Center setup review, whose
   // previews and apply must send reviewTrigger: 'setup_review'.
@@ -660,7 +669,7 @@ export interface PeopleSyncPlan {
 export type PeopleSyncBucketName = Exclude<
   keyof PeopleSyncPlan,
   'provider' | 'authoritative' | 'snapshot' | 'people' | 'reviewContext' | 'keptReconciliations' | 'householdChoices' | 'sourceContext'
-  | 'reviewTrigger' | 'conditionalNotFoundRegulars'
+  | 'reviewTrigger' | 'conditionalNotFoundRegulars' | 'linkedOffListPreview'
 >;
 
 // server/services/peopleSync/plan.js's summarizePlan(): bucket name -> count.

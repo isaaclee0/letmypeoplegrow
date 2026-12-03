@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { classifyUnlinkedRegulars, pendingSuggestionsByIndividual } = require('./notFoundRegulars');
+const { classifyUnlinkedRegulars, linkedOffListRegulars, pendingSuggestionsByIndividual } = require('./notFoundRegulars');
 
 function fixture() {
   return {
@@ -153,4 +153,21 @@ test('pending suggestions cover every identity suggestion, ambiguous candidate, 
   };
   assert.deepEqual([...pendingSuggestionsByIndividual(plan).keys()].sort((a, b) => a - b), [1, 2, 3, 4, 5]);
   assert.deepEqual([...pendingSuggestionsByIndividual({})], []);
+});
+
+test('previews only active linked regulars who are active in Planning Center and on no list', () => {
+  const local = (id, extra = {}) => ({ id, firstName: 'P', lastName: String(id), peopleType: 'regular', isActive: true, planningCenterId: `p${id}`, ...extra });
+  const individuals = [
+    local(1), // previewed
+    local(2), // on a list
+    local(3, { peopleType: 'local_visitor' }), // visitors are never archived
+    local(4, { isActive: false }),
+    local(5), // inactive in Planning Center: archived by its own state rule
+    local(6), // already archived by this plan
+  ];
+  const personLinks = individuals.map(({ id }) => ({ externalPersonId: `p${id}`, individualId: id }));
+  const directorySnapshot = { complete: true, people: individuals.map(({ id }) => ({ id: `p${id}`, state: id === 5 ? 'archived' : 'active' })) };
+  assert.deepEqual(linkedOffListRegulars({
+    churchId: 'c1', individuals, personLinks, directorySnapshot, memberExternalIds: new Set(['p2']), excludedIndividualIds: new Set([6]),
+  }), [{ individualId: 1, externalPersonId: 'p1' }]);
 });

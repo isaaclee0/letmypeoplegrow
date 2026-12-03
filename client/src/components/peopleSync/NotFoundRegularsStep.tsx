@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import type { PlanningCenterDirectoryPerson } from '../../services/api';
 import PcoPersonPicker, { PcoListMembershipNotice } from './PcoPersonPicker';
-import type { NotFoundDecision, PeopleSyncPeopleDirectory, UnmatchedLocalRegularAction } from './types';
+import type { LinkedOffListPreviewRow, NotFoundDecision, PeopleSyncPeopleDirectory, UnmatchedLocalRegularAction } from './types';
 
 type Decisions = Record<string, NotFoundDecision | null>;
 type Change = (individualId: number, decision: NotFoundDecision | null) => void;
@@ -42,6 +42,22 @@ function DecisionRow({ row, name, decision, onChange, reservedIds, picked, onPic
       <button type="button" onClick={() => choose('link')} className="font-semibold underline">Choose another person</button>
     </div>}
   </fieldset>;
+}
+
+// Read-only: linked regulars on none of the lists. The first sync after this
+// review archives them; adding them to a list in Planning Center is the only
+// way to keep them, so there is nothing to choose here.
+export function LinkedOffListPreview({ rows, people }: { rows: LinkedOffListPreviewRow[]; people: PeopleSyncPeopleDirectory }) {
+  if (!rows.length) return null;
+  return <section aria-labelledby="linked-off-list-heading" className="space-y-2 rounded-lg border border-amber-200 bg-white p-4 dark:border-amber-800 dark:bg-gray-800">
+    <h3 id="linked-off-list-heading" className="font-semibold">Linked people on none of your lists</h3>
+    <p className="text-sm">These people are linked to Planning Center but aren't on any of your lists, so they'll be archived at the first sync unless you add them to a list in Planning Center.</p>
+    <ul className="list-disc space-y-1 pl-5 text-sm">{rows.map((row) => {
+      const person = people.local[String(row.individualId)] || people.external[row.externalPersonId];
+      const name = [person?.firstName, person?.lastName].filter(Boolean).join(' ') || `LMPG person ${row.individualId}`;
+      return <li key={row.individualId}>{name}</li>;
+    })}</ul>
+  </section>;
 }
 
 export default function NotFoundRegularsStep({ rows, people, decisions, onChange, pending, reservedIds }: {
