@@ -545,7 +545,7 @@ const PlanningCenterIntegrationPanel: React.FC<PanelProps<PlanningCenterStatus> 
 
                 {showRegularsReview && <section aria-label="Planning Center regulars" className="mt-4 space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100">
                   {needsSetup && <h3 className="font-semibold">Finish setting up Planning Center</h3>}
-                  {unlinked != null && <p>{unlinked === 1 ? "1 regular isn't" : `${unlinked} regulars aren't`} linked to Planning Center.{' '}
+                  {unlinked != null && unlinked > 0 && <p>{unlinked === 1 ? "1 regular isn't" : `${unlinked} regulars aren't`} linked to Planning Center.{' '}
                     {!needsSetup && "They won't be archived automatically until you decide."}</p>}
                   <button type="button" onClick={() => navigate('/app/settings/integrations/planning-center/setup-review')} className="font-semibold underline">
                     {needsSetup ? 'Finish setup' : 'Review them'}

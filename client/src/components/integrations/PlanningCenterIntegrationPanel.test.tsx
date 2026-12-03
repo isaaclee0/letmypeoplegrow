@@ -104,7 +104,8 @@ describe('PlanningCenterIntegrationPanel source drafts', () => {
       return;
     }
     const banner = screen.getByRole('region', { name: 'Planning Center regulars' });
-    expect(banner).toHaveTextContent(count === 1 ? "1 regular isn't linked" : `${count} regulars aren't linked`);
+    if (count === 0) expect(banner).not.toHaveTextContent(/linked to Planning Center/);
+    else expect(banner).toHaveTextContent(count === 1 ? "1 regular isn't linked" : `${count} regulars aren't linked`);
     if (confirmed) expect(banner).toHaveTextContent("They won't be archived automatically until you decide.");
     await userEvent.click(within(banner).getByRole('button', { name: action }));
     expect(mockNavigate).toHaveBeenCalledWith('/app/settings/integrations/planning-center/setup-review');
