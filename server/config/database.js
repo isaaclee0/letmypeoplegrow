@@ -359,6 +359,7 @@ function ensureProviderNeutralSyncSchema(db) {
   const missingBatchColumns = [
     ['membership_source_revision', 'INTEGER'],
     ['membership_read_token', 'TEXT'],
+    ['empty_read_pending_since', 'TEXT'],
     ['filter_revision', 'INTEGER NOT NULL DEFAULT 1'],
     ['draft_filter_schema_version', 'INTEGER'],
     ['draft_filter_config', 'TEXT'],

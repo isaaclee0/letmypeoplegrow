@@ -18,6 +18,27 @@ async function beginBatchRead(churchId, provider, batch) {
   return result.affectedRows === 1 ? token : null;
 }
 
+// This list's state at its previous complete read, taken before
+// beginBatchRead clears membership_source_revision. Rows recorded for an
+// earlier source revision belong to a different list, so they count as no
+// prior read. Rows left by an unfinished read (revision cleared) still count.
+async function readPreviousMembership(churchId, provider, batch) {
+  const rows = await Database.queryForChurch(churchId,
+    `SELECT b.empty_read_pending_since AS pendingSince,
+            (b.membership_source_revision IS NULL OR b.membership_source_revision = b.source_revision) AS sameSource,
+            (SELECT COUNT(*) FROM people_sync_source_members m
+              WHERE m.church_id = b.church_id AND m.provider = b.provider AND m.batch_id = b.id) AS memberCount
+       FROM people_sync_batches b WHERE b.church_id = ? AND b.provider = ? AND b.id = ?`,
+    [churchId, provider, batch.id]);
+  const row = rows[0];
+  if (!row) return null;
+  const sameSource = Boolean(row.sameSource);
+  return { hadMembers: sameSource && Number(row.memberCount) > 0, emptyReadPending: sameSource && row.pendingSince != null };
+}
+
+// expected.emptyReadPending (see archiveGuardrails.emptyReadPendingAfter)
+// sets or clears empty_read_pending_since with the same read-ownership check
+// as the membership itself. A read with members always clears it.
 async function recordBatchMembers(churchId, provider, batchId, externalIds, expected = {}) {
   const ids = [...new Set((externalIds || [])
     .map((id) => (id === null || id === undefined ? '' : String(id).trim()))
@@ -28,11 +49,15 @@ async function recordBatchMembers(churchId, provider, batchId, externalIds, expe
       await assertConnectionGenerationWithConnection(conn, { churchId, provider, expectedGeneration: expected.connectionGeneration });
     }
     const updated = await conn.query(
-      `UPDATE people_sync_batches SET membership_source_revision = source_revision
+      `UPDATE people_sync_batches SET membership_source_revision = source_revision,
+         empty_read_pending_since = CASE WHEN ? = 1 THEN COALESCE(empty_read_pending_since, ?)
+           WHEN ? = 1 THEN NULL ELSE empty_read_pending_since END
        WHERE church_id = ? AND provider = ? AND id = ?
        AND (? IS NULL OR (source_revision = ? AND source_external_id = ?))
        AND (? = 0 OR membership_read_token = ?)`,
-      [churchId, provider, batchId, expected.sourceRevision ?? null, expected.sourceRevision ?? null, expected.sourceExternalId ?? null,
+      [!ids.length && expected.emptyReadPending === true ? 1 : 0, recordedAt,
+        ids.length || expected.emptyReadPending === false ? 1 : 0,
+        churchId, provider, batchId, expected.sourceRevision ?? null, expected.sourceRevision ?? null, expected.sourceExternalId ?? null,
         Object.hasOwn(expected, 'readToken') ? 1 : 0, expected.readToken ?? null]);
     if (!updated.affectedRows) return { count: 0 };
     await conn.query(
@@ -71,4 +96,4 @@ async function countOnlyInBatch(churchId, provider, batchId) {
   return rows[0]?.n ?? null;
 }
 
-module.exports = { beginBatchRead, recordBatchMembers, countOnlyInBatch };
+module.exports = { beginBatchRead, readPreviousMembership, recordBatchMembers, countOnlyInBatch };

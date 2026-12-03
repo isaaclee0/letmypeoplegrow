@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { holdUnsafeArchives, holdActionsWithoutMembership } = require('./archiveGuardrails');
+const { holdUnsafeArchives, holdActionsWithoutMembership, emptyReadPendingAfter, unconfirmedEmptyListIds } = require('./archiveGuardrails');
 
 for (const [count, regulars, healthy, enabled, expected] of [
   [6, 40, true, true, 'mass_archive'], [5, 20, true, true, null],
@@ -46,4 +46,17 @@ for (const confirmedUnion of [true, false]) {
 test('missing membership evidence leaves a plan without dependent actions unchanged', () => {
   const plan = { archive: [{ reason: 'provider_state_deceased', automatic: true }], reactivate: [], skipped: [] };
   assert.equal(holdActionsWithoutMembership(plan, { confirmedUnion: true }), plan);
+});
+
+test('an empty read is suspect only after a populated or still-suspect read, or an unknown one', () => {
+  assert.equal(emptyReadPendingAfter({ hadMembers: true, emptyReadPending: false }, 0), true);
+  assert.equal(emptyReadPendingAfter({ hadMembers: false, emptyReadPending: true }, 0), true);
+  assert.equal(emptyReadPendingAfter({ hadMembers: false, emptyReadPending: false }, 0), false);
+  assert.equal(emptyReadPendingAfter(null, 0), true);
+  assert.equal(emptyReadPendingAfter({ hadMembers: false, emptyReadPending: true }, 2), false);
+});
+
+test('only empty lists whose empty read is pending or unknown are unconfirmed', () => {
+  const reads = new Map([[1, new Set()], [2, new Set()], [3, new Set(['a'])], [4, new Set()]]);
+  assert.deepEqual(unconfirmedEmptyListIds(reads, new Map([[1, true], [2, false], [3, true]])), [1, 4]);
 });

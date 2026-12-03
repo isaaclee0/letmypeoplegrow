@@ -24,6 +24,25 @@ function holdUnsafeArchives(plan, { activeLinkedRegularCount, allSourcesHealthy,
   }) } };
 }
 
+// A complete read returning no members is a suspected bad read when the
+// list had members at its previous complete read. The suspicion stays (and
+// holds every automatic off-list archive, run after run) until a read
+// returns members or an admin approves the held archives while it is set.
+// A list that was confirmed empty, or never read for its current source, is
+// healthy when empty. An unknown previous read (null) is treated as suspect.
+function emptyReadPendingAfter(previous, memberCount) {
+  if (memberCount > 0) return false;
+  return !previous || previous.hadMembers || previous.emptyReadPending;
+}
+
+// The single empty-list health check shared by planning and apply. A list
+// with no entry in emptyReadPendingByBatch is treated as pending.
+function unconfirmedEmptyListIds(memberIdsByBatch, emptyReadPendingByBatch) {
+  return [...(memberIdsByBatch || [])]
+    .filter(([batchId, memberIds]) => !memberIds?.size && emptyReadPendingByBatch?.get(batchId) !== false)
+    .map(([batchId]) => batchId);
+}
+
 // Apply rejects a whole plan as stale when it carries an off-list archive or
 // a list-based restore without this run's recorded list membership. When the
 // orchestrator knows that evidence is missing, it holds those archives for
@@ -53,4 +72,7 @@ function holdActionsWithoutMembership(plan, { confirmedUnion }) {
   };
 }
 
-module.exports = { MASS_ARCHIVE_SHARE, MASS_ARCHIVE_MIN, exceedsArchiveThreshold, holdUnsafeArchives, holdActionsWithoutMembership };
+module.exports = {
+  MASS_ARCHIVE_SHARE, MASS_ARCHIVE_MIN, exceedsArchiveThreshold, holdUnsafeArchives, holdActionsWithoutMembership,
+  emptyReadPendingAfter, unconfirmedEmptyListIds,
+};

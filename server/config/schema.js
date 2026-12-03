@@ -343,6 +343,7 @@ CREATE TABLE IF NOT EXISTS people_sync_batches (
   source_revision INTEGER NOT NULL DEFAULT 1,
   membership_source_revision INTEGER,
   membership_read_token TEXT,
+  empty_read_pending_since TEXT,
   draft_source_kind TEXT,
   draft_source_external_id TEXT,
   draft_source_name TEXT,

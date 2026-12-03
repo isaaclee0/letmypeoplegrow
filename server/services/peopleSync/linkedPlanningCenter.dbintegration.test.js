@@ -706,6 +706,8 @@ for (const trigger of ['scheduled', 'reviewed']) {
 
 test('complete empty list results hold established archives; leaving them recurs and a healthy read clears the hold', async () => withTestChurchDb(async churchId => {
   const f = await confirmedLists(churchId);
+  // A never-read list that reads empty is healthy, so read it populated first.
+  assert.equal((await f.scheduled()).status, 'applied');
   f.lists.pm = [];
   const run = await f.scheduled();
   assert.equal(run.status, 'review_required');
@@ -752,6 +754,97 @@ test('a restore waiting on unrecorded membership is deferred, not failed as stal
   assert.deepEqual(await f.query('SELECT first_name FROM individuals WHERE church_id=? AND id=1'), [{ first_name: 'Renamed' }]);
   assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=3'), [{ is_active: 0 }]);
   assert.equal((await f.scheduled()).counts.reactivate, 1);
+}));
+
+// 'am' (batch 1) is the list that empties; 'one' stays a regular through 'pm'.
+async function emptyingList(churchId, { populatedFirst }) {
+  const f = await confirmedLists(churchId);
+  f.lists.am = populatedFirst ? ['one'] : [];
+  f.lists.pm = ['one', 'two', 'three'];
+  const first = await f.scheduled();
+  assert.equal(first.status, 'applied');
+  assert.equal(first.counts.archive, 0);
+  f.lists.am = [];
+  f.lists.pm = ['one', 'two'];
+  const pending = async () => (await f.query('SELECT empty_read_pending_since FROM people_sync_batches WHERE church_id=? AND id=1'))[0]
+    .empty_read_pending_since;
+  return { ...f, pending };
+}
+
+test('an enabled list that was empty at its previous complete read and is empty again does not hold off-list archives', async () => withTestChurchDb(async churchId => {
+  const f = await emptyingList(churchId, { populatedFirst: false });
+  const run = await f.scheduled();
+  assert.equal(run.status, 'applied');
+  assert.equal(run.counts.archive, 1);
+  assert.equal(await f.pending(), null);
+  assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=3'), [{ is_active: 0 }]);
+}));
+
+test('an enabled list that had members at its previous read and now reads empty holds all off-list archives', async () => withTestChurchDb(async churchId => {
+  const f = await emptyingList(churchId, { populatedFirst: true });
+  const run = await f.scheduled();
+  assert.equal(run.status, 'review_required');
+  assert.equal(run.counts.archive, 0);
+  assert.equal(run.counts.pendingArchives, 1);
+  assert.ok(await f.pending());
+  assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=3'), [{ is_active: 1 }]);
+}));
+
+for (const populatedFirst of [true, false]) {
+  test(`apply-time recheck agrees with planning when the empty list ${populatedFirst ? 'had' : 'did not have'} members at its previous read`, async () => withTestChurchDb(async churchId => {
+    const f = await emptyingList(churchId, { populatedFirst });
+    // Force the off-list archive automatic, as if planning had not held it.
+    const forced = f.scheduled({ applyPeopleSyncPlan: args => applyPeopleSyncPlan({ ...args, plan: { ...args.plan,
+      archive: args.plan.archive.map(({ archiveHoldReason, ...action }) => (void archiveHoldReason, { ...action, automatic: true })) } }) });
+    if (populatedFirst) {
+      await assert.rejects(forced, { code: 'SYNC_PLAN_STALE', message: /list is empty/ });
+      assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=3'), [{ is_active: 1 }]);
+    } else {
+      assert.equal((await forced).counts.archive, 1);
+    }
+  }));
+}
+
+test('an empty read after a populated read keeps holding on the next run until approved', async () => withTestChurchDb(async churchId => {
+  const f = await emptyingList(churchId, { populatedFirst: true });
+  await f.scheduled();
+  const since = await f.pending();
+  const again = await f.scheduled();
+  assert.equal(again.status, 'review_required');
+  assert.equal(again.counts.archive, 0);
+  assert.equal(await f.pending(), since);
+  const held = await f.allReview();
+  assert.deepEqual(held.plan.archive.map(a => [a.individualId, a.archiveHoldReason, a.automatic]), [[3, 'unhealthy_source', undefined]]);
+  // A populated read clears the flag; the regular is on no list and archives.
+  f.lists.am = ['one'];
+  assert.equal((await f.scheduled()).counts.archive, 1);
+  assert.equal(await f.pending(), null);
+}));
+
+test('approving the held archives clears the empty-read flag', async () => withTestChurchDb(async churchId => {
+  const f = await emptyingList(churchId, { populatedFirst: true });
+  await f.scheduled();
+  const held = await f.allReview();
+  const approved = await f.allApply(held.reviewToken, { ...selections, acceptArchiveIndividualIds: [3] });
+  assert.equal(approved.applied.archive, 1);
+  assert.equal(await f.pending(), null);
+  // The list is now confirmed empty, so a later departure archives automatically.
+  f.lists.pm = ['one'];
+  const next = await f.scheduled();
+  assert.equal(next.status, 'applied');
+  assert.equal(next.counts.archive, 1);
+}));
+
+test('leave for now keeps the flag', async () => withTestChurchDb(async churchId => {
+  const f = await emptyingList(churchId, { populatedFirst: true });
+  await f.scheduled();
+  const since = await f.pending();
+  const held = await f.allReview();
+  assert.equal((await f.allApply(held.reviewToken)).applied.archive, 0);
+  assert.equal(await f.pending(), since);
+  const next = await f.scheduled();
+  assert.equal(next.status, 'review_required');
+  assert.equal(next.counts.archive, 0);
 }));
 
 test('both archive threshold checks count SQL NULL regulars among active linked people', async () => withTestChurchDb(async churchId => {

@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const Database = require('../../config/database');
 const { withTestChurchDb } = require('../../test-helpers/testChurchDb');
 const { createBatch, updateBatch, deleteBatch } = require('./batchRepository');
-const { beginBatchRead, recordBatchMembers, countOnlyInBatch } = require('./sourceMembers');
+const { beginBatchRead, readPreviousMembership, recordBatchMembers, countOnlyInBatch } = require('./sourceMembers');
 
 const P = 'planning_center';
 
@@ -99,5 +99,31 @@ test('recordBatchMembers replaces rows and deleteBatch removes them', async () =
     await deleteBatch(churchId, P, a);
     const after = await Database.queryForChurch(churchId, 'SELECT * FROM people_sync_source_members WHERE batch_id = ?', [a]);
     assert.strictEqual(after.length, 0);
+  });
+});
+
+test('the previous read and empty-read flag distinguish never read, populated, suspect empty and another source', async () => {
+  await withTestChurchDb(async churchId => {
+    const id = await seedBatch(churchId, '1', 'A');
+    const batch = { id, sourceRevision: 1, source: { externalId: '1' } };
+    const pendingSince = async () => (await Database.queryForChurch(churchId,
+      'SELECT empty_read_pending_since AS v FROM people_sync_batches WHERE id = ?', [id]))[0].v;
+    assert.deepStrictEqual(await readPreviousMembership(churchId, P, batch), { hadMembers: false, emptyReadPending: false });
+    await recordBatchMembers(churchId, P, id, ['x'], { emptyReadPending: false });
+    assert.deepStrictEqual(await readPreviousMembership(churchId, P, batch), { hadMembers: true, emptyReadPending: false });
+    await recordBatchMembers(churchId, P, id, [], { emptyReadPending: true });
+    const since = await pendingSince();
+    assert.ok(since);
+    assert.deepStrictEqual(await readPreviousMembership(churchId, P, batch), { hadMembers: false, emptyReadPending: true });
+    // A repeated suspect read keeps the original time; a populated read clears it.
+    await recordBatchMembers(churchId, P, id, [], { emptyReadPending: true });
+    assert.strictEqual(await pendingSince(), since);
+    await recordBatchMembers(churchId, P, id, ['y'], { emptyReadPending: true });
+    assert.strictEqual(await pendingSince(), null);
+    // Rows recorded for an earlier source revision are a different list.
+    await recordBatchMembers(churchId, P, id, [], { emptyReadPending: true });
+    await Database.queryForChurch(churchId, 'UPDATE people_sync_batches SET source_revision = 2 WHERE id = ?', [id]);
+    await recordBatchMembers(churchId, P, id, ['z'], { sourceRevision: 1, sourceExternalId: '1' });
+    assert.deepStrictEqual(await readPreviousMembership(churchId, P, { ...batch, sourceRevision: 2 }), { hadMembers: false, emptyReadPending: false });
   });
 });

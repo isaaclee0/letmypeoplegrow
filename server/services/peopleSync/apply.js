@@ -7,7 +7,7 @@ const batchRepository = require('./batchRepository');
 const { replacePendingIdentityObservationsWithConnection } = require('./pendingIdentityProjection');
 const { digestSourceIdentity } = require('./sourceModel');
 const { BUCKETS } = require('./plan');
-const { assertEstablishedMembership, acceptAutomaticActions, assertReconciliationAuthority, applyReviewedFamilies, removeReviewedLegacyMembership, persistReconciliationKeeps } = require('./reconciliationApply');
+const { assertEstablishedMembership, confirmApprovedEmptyLists, acceptAutomaticActions, assertReconciliationAuthority, applyReviewedFamilies, removeReviewedLegacyMembership, persistReconciliationKeeps } = require('./reconciliationApply');
 const { buildLocalIdentityDigest } = require('./reviewContext');
 const { digestPlan, digestReviewToken } = require('./planDigest');
 const { validateHouseholdChoiceSelections, assertHouseholdChoicesWithConnection, persistHouseholdChoicesWithConnection } = require('./householdChoiceApply');
@@ -1053,6 +1053,7 @@ async function applyPeopleSyncPlan({
       await applyLifecycleChange(conn, { ...lifecycleContext, action: { individualId, reason: 'not_found_regular' }, active: false });
       result.archive++;
     }
+    await confirmApprovedEmptyLists(conn, { churchId, provider, plan, accepted, unattended, reviewedApply, archiveEvidence });
 
     // 8. Reactivate.
     for (const action of asArray(applicablePlan.reactivate)) {

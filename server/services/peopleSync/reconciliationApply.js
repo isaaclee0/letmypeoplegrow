@@ -4,7 +4,7 @@ const linkRepository = require('./linkRepository');
 const authority = require('./authority');
 const reconciliationKeepRepository = require('./reconciliationKeepRepository');
 const { reconciliationKeepFor } = require('./reconciliation');
-const { exceedsArchiveThreshold } = require('./archiveGuardrails');
+const { exceedsArchiveThreshold, unconfirmedEmptyListIds } = require('./archiveGuardrails');
 const { uniquePlanningCenterLinks } = require('./linkedPlanningCenter');
 
 function stale(message) {
@@ -40,7 +40,8 @@ async function assertEstablishedMembership(conn, { churchId, provider, plan, acc
     throw stale('Planning Center must still manage people with its list rules confirmed and sync enabled.');
   }
   const batches = await conn.query(
-    `SELECT id, source_status, source_revision, membership_source_revision, membership_read_token FROM people_sync_batches
+    `SELECT id, source_status, source_revision, membership_source_revision, membership_read_token, empty_read_pending_since
+       FROM people_sync_batches
       WHERE church_id = ? AND provider = ? AND enabled = 1`, [churchId, provider]);
   const reads = archiveEvidence?.memberIdsByBatch;
   if (!(reads instanceof Map) || reads.size !== batches.length || !reads.size ||
@@ -70,8 +71,30 @@ async function assertEstablishedMembership(conn, { churchId, provider, plan, acc
       throw stale('The provider status or list membership of an off-list regular changed.');
     }
   }
-  if (actions.some(action => action.automatic) && lists.some(ids => !ids.size)) {
+  // This run's read recorded the flag (the read-token check above proves it),
+  // so the stored value is the one planning used.
+  const emptyReadPending = new Map(batches.map(batch => [batch.id, batch.empty_read_pending_since != null]));
+  if (actions.some(action => action.automatic) && unconfirmedEmptyListIds(reads, emptyReadPending).length) {
     throw stale('A Planning Center list is empty. These archives require review.');
+  }
+}
+
+// An admin approving held off-list archives in a signed review, while an
+// enabled list reads empty, confirms that list is meant to be empty. Leaving
+// them for now (applying without approving) does not. assertEstablishedMembership
+// has already verified this run's reads for every approved held archive.
+async function confirmApprovedEmptyLists(conn, { churchId, provider, plan, accepted, unattended, reviewedApply, archiveEvidence }) {
+  if (unattended || !reviewedApply || provider !== 'planning_center') return;
+  const approved = (plan.archive || []).some(action => action.reason === 'outside_all_sync_sources' && !action.automatic &&
+    action.archiveHoldReason && accepted.acceptedArchiveIndividualIds.has(action.individualId));
+  const reads = archiveEvidence?.memberIdsByBatch;
+  if (!approved || !(reads instanceof Map)) return;
+  for (const [batchId, memberIds] of reads) {
+    if (memberIds?.size) continue;
+    await conn.query(
+      `UPDATE people_sync_batches SET empty_read_pending_since = NULL
+        WHERE church_id = ? AND provider = ? AND id = ? AND enabled = 1 AND empty_read_pending_since IS NOT NULL`,
+      [churchId, provider, batchId]);
   }
 }
 
@@ -289,4 +312,4 @@ async function persistReconciliationKeeps(conn, { churchId, provider, plan, acce
   }
 }
 
-module.exports = { assertEstablishedMembership, acceptAutomaticActions, assertReconciliationAuthority, applyReviewedFamilies, removeReviewedLegacyMembership, persistReconciliationKeeps };
+module.exports = { assertEstablishedMembership, confirmApprovedEmptyLists, acceptAutomaticActions, assertReconciliationAuthority, applyReviewedFamilies, removeReviewedLegacyMembership, persistReconciliationKeeps };

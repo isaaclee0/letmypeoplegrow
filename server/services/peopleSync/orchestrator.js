@@ -46,7 +46,7 @@ const { BUCKETS, computePeopleSyncPlan, summarizePlan } = require('./plan');
 const { DECISION_CONTRACT_VERSION, buildReviewContext, buildReviewDirectory } = require('./reviewContext');
 const { validateAndProjectLinkCorrections } = require('./linkCorrections');
 const { projectHouseholdChoices, decorateHouseholdChoicePlan, canonicalHouseholdChoices } = require('./householdChoices');
-const { holdUnsafeArchives, holdActionsWithoutMembership } = require('./archiveGuardrails');
+const { holdUnsafeArchives, holdActionsWithoutMembership, emptyReadPendingAfter, unconfirmedEmptyListIds } = require('./archiveGuardrails');
 const { addOutsideSourceArchiveProposals } = require('./outsideSourceReview');
 const { classifyUnlinkedRegulars, pendingSuggestionsByIndividual } = require('./notFoundRegulars');
 const { applyPeopleSyncPlan, validateSelections, isReviewTokenApplied } = require('./apply');
@@ -847,6 +847,10 @@ async function acquireCompleteProviderSources({
   // fails outright. Losing either to a newer read, source change or reconnect
   // is genuine staleness instead, which apply still rejects.
   let membershipRecorded = true;
+  // Each active Planning Center list's previous complete read, and whether
+  // this run's read leaves its empty-read suspicion pending.
+  const previousReads = new Map();
+  const emptyReadPendingByBatch = new Map();
   const seenMemberExternalIds = new Set();
   const memberPeopleById = new Map();
   const ineligibleMemberPeopleById = new Map();
@@ -870,6 +874,11 @@ async function acquireCompleteProviderSources({
     const activeRead = !batch.effectiveSourceIsDraft && sameSourceIdentity(selectedSource, batch.source);
     let readOwnership = {};
     if (activeRead && provider === 'planning_center') {
+      try {
+        previousReads.set(batch.id, await (deps.readPreviousMembership || sourceMembers.readPreviousMembership)(churchId, provider, batch));
+      } catch (error) {
+        logger.warn(`Could not read previous list membership for batch ${batch.id}: ${safeErrorMessage(error)}`);
+      }
       try {
         const token = await (deps.beginBatchRead || sourceMembers.beginBatchRead)(churchId, provider, batch);
         if (token) readTokens.set(batch.id, token);
@@ -993,6 +1002,9 @@ async function acquireCompleteProviderSources({
 
       if (activeRead) {
         activeMemberIdsByBatch.set(batch.id, memberIds);
+        if (provider === 'planning_center') {
+          emptyReadPendingByBatch.set(batch.id, emptyReadPendingAfter(previousReads.get(batch.id), memberIds.size));
+        }
         assertSyncActive(signal);
         await deps.recordActiveSourceAvailable({
           churchId, provider, batchId: batch.id, expectedSource: batch.source,
@@ -1040,7 +1052,9 @@ async function acquireCompleteProviderSources({
       const batch = batches.find(candidate => candidate.id === batchId);
       await (deps.recordBatchMembers || sourceMembers.recordBatchMembers)(churchId, provider, batchId, [...memberIds], {
         sourceRevision: batch.sourceRevision, sourceExternalId: batch.source.externalId,
-        ...(provider === 'planning_center' ? { readToken: readTokens.get(batch.id) ?? null } : {}),
+        ...(provider === 'planning_center' ? {
+          readToken: readTokens.get(batch.id) ?? null, emptyReadPending: emptyReadPendingByBatch.get(batch.id),
+        } : {}),
         connectionGeneration: connectionExpectation?.generation,
       });
     } catch (error) {
@@ -1081,6 +1095,7 @@ async function acquireCompleteProviderSources({
     memberIdsByBatch,
     readTokens,
     membershipRecorded,
+    emptyReadPendingByBatch,
     seenMemberExternalIds,
     sourceProvenance,
   };
@@ -1390,7 +1405,8 @@ function computeProjectedPlan(acquired, correction, matcherResult, effectiveRevi
       linked.has(person.id) && person.isActive && person.peopleType === 'regular').length;
     plan = holdUnsafeArchives(plan, {
       activeLinkedRegularCount, syncEnabled: acquired.settings.syncEnabled !== false,
-      allSourcesHealthy: acquired.completeActiveListUnion && acquired.sourceProvenance.every(source => source.memberCount > 0),
+      allSourcesHealthy: acquired.completeActiveListUnion &&
+        !unconfirmedEmptyListIds(acquired.memberIdsByBatch, acquired.emptyReadPendingByBatch).length,
     }).plan;
   }
   if (classifiesNotFoundRegulars(acquired)) addNotFoundRegulars(plan, acquired, correction.projectedLinks, effectiveReviewState);
