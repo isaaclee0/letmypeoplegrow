@@ -31,6 +31,10 @@ test('deletion emails the same CSVs as the download to all and only active churc
     db.prepare("INSERT INTO user_preferences (church_id, user_id, preference_key, preference_value) VALUES (?, 1, 'ai_config', ?)").run(id, '{"api_key":"private-key","provider":"example-ai"}');
     db.prepare("INSERT INTO user_invitations (church_id, first_name, last_name, role, invitation_token, expires_at) VALUES (?, 'Future', 'User', 'admin', 'private-invite', '2100-01-01')").run(id);
     Database.getRegistryDb().prepare("INSERT INTO organisation_referrals (church_id, invited_by, referrer_name, email, attempt_id) VALUES (?, 1, 'Admin', 'referral@example.test', 'internal')").run(id);
+    // Rebuildable Planning Center caches: the directory names people who were
+    // never in this church's records, so it is not part of the export.
+    db.prepare("INSERT INTO planning_center_directory (church_id, external_person_id, first_name, last_name, fetched_at) VALUES (?, 'pco-1', 'Directory', 'Only', '2026-12-01')").run(id);
+    db.prepare("INSERT INTO people_sync_source_members (church_id, provider, batch_id, external_person_id, recorded_at) VALUES (?, 'planning_center', 1, 'pco-1', '2026-12-01')").run(id);
 
     const chunks = [];
     await streamChurchExport(id, new Writable({ write(chunk, enc, done) { chunks.push(chunk); done(); } }));
@@ -55,7 +59,9 @@ test('deletion emails the same CSVs as the download to all and only active churc
         assert.ok(emailed.getEntry(table + '.csv'));
       }
       const contents = emailed.getEntries().map(e => e.getData().toString()).join('\n');
-      assert.doesNotMatch(contents, /private-key|private-invite|other@example.test/);
+      assert.doesNotMatch(contents, /private-key|private-invite|other@example.test|Directory,Only|pco-1/);
+      assert.equal(emailed.getEntry('planning_center_directory.csv'), null);
+      assert.equal(emailed.getEntry('people_sync_source_members.csv'), null);
       sent.push(recipients);
     } });
     assert.equal(sent.length, 1);
