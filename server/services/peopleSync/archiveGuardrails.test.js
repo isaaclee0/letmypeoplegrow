@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { holdUnsafeArchives } = require('./archiveGuardrails');
+const { holdUnsafeArchives, holdActionsWithoutMembership } = require('./archiveGuardrails');
 
 for (const [count, regulars, healthy, enabled, expected] of [
   [6, 40, true, true, 'mass_archive'], [5, 20, true, true, null],
@@ -22,3 +22,28 @@ for (const [count, regulars, healthy, enabled, expected] of [
     assert.deepEqual(result.plan.archive.at(-1), terminal);
   });
 }
+
+for (const confirmedUnion of [true, false]) {
+  test(`missing membership evidence holds off-list archives and ${confirmedUnion ? 'defers' : 'keeps'} list-based restores`, () => {
+    const offList = { id: 'archive:a', externalPersonId: 'a', individualId: 1, reason: 'outside_all_sync_sources', linkRequired: false, automatic: true };
+    const terminal = { id: 'archive:b', externalPersonId: 'b', individualId: 2, reason: 'provider_state_archived', automatic: true };
+    const restore = { id: 'reactivate:c', externalPersonId: 'c', individualId: 3, reason: 'provider_reappearance', automatic: true };
+    const matched = { id: 'reactivate:d', externalPersonId: 'd', individualId: 4, reason: 'provider_reappearance' };
+    const update = { id: 'update:e', reason: 'provider_managed_fields', automatic: true };
+    const plan = { archive: [offList, terminal], reactivate: [restore, matched], updateManagedFields: [update], skipped: [] };
+    const result = holdActionsWithoutMembership(plan, { confirmedUnion });
+    const { automatic, ...held } = offList;
+    void automatic;
+    assert.deepEqual(result.archive, [{ ...held, archiveHoldReason: 'unhealthy_source' }, terminal]);
+    assert.deepEqual(result.reactivate, confirmedUnion ? [matched] : [restore, matched]);
+    assert.deepEqual(result.skipped, confirmedUnion
+      ? [{ id: 'skipped:c:3:membership_unrecorded', externalPersonId: 'c', individualId: 3, reason: 'membership_unrecorded' }] : []);
+    assert.deepEqual(result.updateManagedFields, [update]);
+    assert.equal(plan.archive[0].automatic, true);
+  });
+}
+
+test('missing membership evidence leaves a plan without dependent actions unchanged', () => {
+  const plan = { archive: [{ reason: 'provider_state_deceased', automatic: true }], reactivate: [], skipped: [] };
+  assert.equal(holdActionsWithoutMembership(plan, { confirmedUnion: true }), plan);
+});

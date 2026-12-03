@@ -24,4 +24,33 @@ function holdUnsafeArchives(plan, { activeLinkedRegularCount, allSourcesHealthy,
   }) } };
 }
 
-module.exports = { MASS_ARCHIVE_SHARE, MASS_ARCHIVE_MIN, exceedsArchiveThreshold, holdUnsafeArchives };
+// Apply rejects a whole plan as stale when it carries an off-list archive or
+// a list-based restore without this run's recorded list membership. When the
+// orchestrator knows that evidence is missing, it holds those archives for
+// review and defers those restores, so the rest of the run still applies. A
+// reactivation without `automatic` would apply unchecked, so a restore is
+// dropped for this run (listed in skipped) and proposed again by the next run
+// that records membership. Restores need the evidence only for a confirmed
+// complete-list union, matching apply's own check.
+function holdActionsWithoutMembership(plan, { confirmedUnion }) {
+  const isHeld = action => action.automatic && action.reason === 'outside_all_sync_sources';
+  const isDeferred = action => confirmedUnion && action.automatic && action.reason === 'provider_reappearance';
+  const deferred = (plan.reactivate || []).filter(isDeferred);
+  if (!(plan.archive || []).some(isHeld) && !deferred.length) return plan;
+  const skipped = [...(plan.skipped || []), ...deferred.map(({ externalPersonId, individualId }) => ({
+    id: `skipped:${encodeURIComponent(externalPersonId)}:${individualId}:membership_unrecorded`,
+    externalPersonId, individualId, reason: 'membership_unrecorded',
+  }))].sort((left, right) => String(left.id).localeCompare(String(right.id), 'en'));
+  return {
+    ...plan,
+    archive: (plan.archive || []).map(action => {
+      if (!isHeld(action)) return action;
+      const { automatic, ...reviewAction } = action;
+      return { ...reviewAction, archiveHoldReason: 'unhealthy_source' };
+    }),
+    reactivate: (plan.reactivate || []).filter(action => !isDeferred(action)),
+    skipped,
+  };
+}
+
+module.exports = { MASS_ARCHIVE_SHARE, MASS_ARCHIVE_MIN, exceedsArchiveThreshold, holdUnsafeArchives, holdActionsWithoutMembership };

@@ -46,7 +46,7 @@ const { BUCKETS, computePeopleSyncPlan, summarizePlan } = require('./plan');
 const { DECISION_CONTRACT_VERSION, buildReviewContext, buildReviewDirectory } = require('./reviewContext');
 const { validateAndProjectLinkCorrections } = require('./linkCorrections');
 const { projectHouseholdChoices, decorateHouseholdChoicePlan, canonicalHouseholdChoices } = require('./householdChoices');
-const { holdUnsafeArchives } = require('./archiveGuardrails');
+const { holdUnsafeArchives, holdActionsWithoutMembership } = require('./archiveGuardrails');
 const { addOutsideSourceArchiveProposals } = require('./outsideSourceReview');
 const { classifyUnlinkedRegulars, pendingSuggestionsByIndividual } = require('./notFoundRegulars');
 const { applyPeopleSyncPlan, validateSelections, isReviewTokenApplied } = require('./apply');
@@ -843,6 +843,10 @@ async function acquireCompleteProviderSources({
   const memberIdsByBatch = new Map();
   const activeMemberIdsByBatch = new Map();
   const readTokens = new Map();
+  // False once reserving or recording an active Planning Center list read
+  // fails outright. Losing either to a newer read, source change or reconnect
+  // is genuine staleness instead, which apply still rejects.
+  let membershipRecorded = true;
   const seenMemberExternalIds = new Set();
   const memberPeopleById = new Map();
   const ineligibleMemberPeopleById = new Map();
@@ -870,6 +874,7 @@ async function acquireCompleteProviderSources({
         const token = await (deps.beginBatchRead || sourceMembers.beginBatchRead)(churchId, provider, batch);
         if (token) readTokens.set(batch.id, token);
       } catch (error) {
+        membershipRecorded = false;
         logger.warn(`Could not reserve list membership read for batch ${batch.id}: ${safeErrorMessage(error)}`);
       }
       readOwnership = { readToken: readTokens.get(batch.id) ?? null };
@@ -1022,9 +1027,14 @@ async function acquireCompleteProviderSources({
 
   // Every source snapshot above was complete (an incomplete one throws), so
   // the active lists' membership is safe to record. Draft-source reads are
-  // excluded: they are not what the list currently syncs. Recording is a
-  // prerequisite for off-list archives and restores. Unrelated sync actions
-  // can proceed when membership could not be recorded.
+  // excluded: they are not what the list currently syncs. Apply requires this
+  // recorded membership before any off-list archive or list-based restore
+  // (assertEstablishedMembership), and rejects the whole plan as stale
+  // without it. A failure here is only logged. membershipRecorded then tells
+  // runUnattended to hold those archives and defer those restores before
+  // apply, so the rest of the run still applies and ends review_required. A
+  // signed reviewed plan cannot change, so applyReviewed still fails as stale
+  // and the reviewer retries. Losing to a newer read stays a stale plan.
   for (const [batchId, memberIds] of activeMemberIdsByBatch) {
     try {
       const batch = batches.find(candidate => candidate.id === batchId);
@@ -1034,6 +1044,7 @@ async function acquireCompleteProviderSources({
         connectionGeneration: connectionExpectation?.generation,
       });
     } catch (error) {
+      if (error?.code !== 'SYNC_PLAN_STALE') membershipRecorded = false;
       logger.warn(`Failed to record list membership for batch ${batchId} (church ${churchId}): ${error.message}`);
     }
   }
@@ -1069,6 +1080,7 @@ async function acquireCompleteProviderSources({
     eligibleByBatch,
     memberIdsByBatch,
     readTokens,
+    membershipRecorded,
     seenMemberExternalIds,
     sourceProvenance,
   };
@@ -2049,6 +2061,12 @@ async function runUnattended({ churchId, provider, batchId, forceFull = false, t
       provider, pre.batches, null, body.sourceProvenance, pre.connectionGeneration,
       null, batchConfigurationExpectation,
     );
+    const confirmedUnion = body.completeActiveListUnion && body.settings?.authoritativeRulesConfirmed;
+    // No signed digest constrains an unattended plan, so it can still drop
+    // the actions apply could not verify without recorded list membership.
+    if (provider === 'planning_center' && body.membershipRecorded === false) {
+      body.plan = holdActionsWithoutMembership(body.plan, { confirmedUnion });
+    }
 
     // 8. Apply safe unattended actions. Deterministic matches and signed
     // additions are accepted. Ambiguities are deferred. The transaction
@@ -2056,7 +2074,7 @@ async function runUnattended({ churchId, provider, batchId, forceFull = false, t
     applyResult = await deps.applyPeopleSyncPlan({
       churchId, provider, plan: body.plan, runId: run.id,
       archiveEvidence: { memberIdsByBatch: body.memberIdsByBatch, lifecycleStates: body.lifecycleStates, readTokens: body.readTokens,
-        confirmedUnion: body.completeActiveListUnion && body.settings?.authoritativeRulesConfirmed },
+        confirmedUnion },
       unattended: true,
       selections: {
         decisionContractVersion: 2,

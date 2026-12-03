@@ -720,6 +720,40 @@ test('complete empty list results hold established archives; leaving them recurs
   assert.equal((await f.allApply(fresh.reviewToken)).applied.archive, 1);
 }));
 
+for (const [name, failure] of [
+  ['membership recording failure holds automatic off-list archives and still applies unrelated changes',
+    { recordBatchMembers: async () => { throw new Error('membership write failed'); } }],
+  ['beginBatchRead failure holds automatic off-list archives instead of failing the run as stale',
+    { beginBatchRead: async () => { throw new Error('read reservation failed'); } }],
+]) {
+  test(name, async () => withTestChurchDb(async churchId => {
+    const f = await confirmedLists(churchId);
+    f.lists.pm = ['two'];
+    f.directory.get('one').firstName = 'Renamed';
+    const run = await f.scheduled(failure);
+    assert.equal(run.status, 'review_required');
+    assert.equal(run.counts.archive, 0);
+    assert.equal(run.counts.pendingArchives, 1);
+    assert.deepEqual(f.notifications.map(counts => counts.archive), [1]);
+    assert.deepEqual(await f.query('SELECT first_name FROM individuals WHERE church_id=? AND id=1'), [{ first_name: 'Renamed' }]);
+    assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=3'), [{ is_active: 1 }]);
+    assert.deepEqual(await f.query("SELECT id FROM audit_log WHERE church_id=? AND action='PEOPLE_SYNC_ARCHIVE'"), []);
+    // The next run that records membership archives as normal.
+    assert.equal((await f.scheduled()).counts.archive, 1);
+  }));
+}
+
+test('a restore waiting on unrecorded membership is deferred, not failed as stale', async () => withTestChurchDb(async churchId => {
+  const f = await confirmedLists(churchId);
+  await f.query('UPDATE individuals SET is_active=0 WHERE church_id=? AND id=3');
+  f.directory.get('one').firstName = 'Renamed';
+  const run = await f.scheduled({ recordBatchMembers: async () => { throw new Error('membership write failed'); } });
+  assert.equal(run.counts.reactivate, 0);
+  assert.deepEqual(await f.query('SELECT first_name FROM individuals WHERE church_id=? AND id=1'), [{ first_name: 'Renamed' }]);
+  assert.deepEqual(await f.query('SELECT is_active FROM individuals WHERE church_id=? AND id=3'), [{ is_active: 0 }]);
+  assert.equal((await f.scheduled()).counts.reactivate, 1);
+}));
+
 test('both archive threshold checks count SQL NULL regulars among active linked people', async () => withTestChurchDb(async churchId => {
   const f = await confirmedLists(churchId);
   // Six off-list regulars out of sixty is exactly the permitted ten percent.
