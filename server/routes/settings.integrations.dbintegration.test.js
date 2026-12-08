@@ -8,7 +8,7 @@ const jwt = require('jsonwebtoken');
 const Database = require('../config/database');
 const { withTestChurchDb } = require('../test-helpers/testChurchDb');
 const settingsRouter = require('./settings');
-const { beginAuthoritySwitch, commitAuthoritySwitch, getAuthority } = require('../services/peopleSync/authority');
+const { beginAuthoritySwitch, commitAuthoritySwitch, getAuthority, confirmAuthoritativeRules, getPeopleSyncPolicy } = require('../services/peopleSync/authority');
 const backgroundCheckSync = require('../services/planningCenter/backgroundCheckSync');
 
 async function startApp(churchId) {
@@ -140,11 +140,14 @@ test('legacy settings route may disable active PCO authority without activating 
     );
     await beginAuthoritySwitch(churchId, 'planning_center');
     await commitAuthoritySwitch(churchId, 'planning_center');
+    await confirmAuthoritativeRules(churchId);
+    assert.equal((await getPeopleSyncPolicy(churchId)).authoritativeRulesConfirmed, true);
     const app = await startApp(churchId);
     try {
       const response = await app.request({ planningCenterSyncIndicator: false });
       assert.equal(response.status, 200);
       assert.deepEqual(await getAuthority(churchId), { active: 'none', pending: null });
+      assert.equal((await getPeopleSyncPolicy(churchId)).authoritativeRulesConfirmed, false);
     } finally {
       await app.close();
     }

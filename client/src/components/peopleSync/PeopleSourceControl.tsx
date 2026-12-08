@@ -181,7 +181,8 @@ export default function PeopleSourceControl({
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
             {managesPeople
               ? checked ? `Syncing people managed by ${providerName(provider)}.` : 'People sync is paused. Your connection, batches, and links are retained.'
-              : 'Your first batch review starts people sync automatically.'}
+              : provider === 'planning_center' ? 'Review your first list and confirm who stays a regular to start syncing.'
+                : 'Your first batch review starts people sync automatically.'}
           </p>
         </div>}
         <button

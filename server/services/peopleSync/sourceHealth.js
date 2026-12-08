@@ -80,7 +80,7 @@ function createSourceHealth(overrides = {}) {
     assertConnectionGenerationWithConnection;
 
   async function recordActiveSourceAvailable({
-    churchId, provider, batchId, expectedSource, observedSource, checkedAt,
+    churchId, provider, batchId, expectedSource, observedSource, checkedAt, readToken,
     connectionExpectation = null, signal = null,
   }) {
     const expected = normalizeSource(provider, expectedSource);
@@ -101,7 +101,7 @@ function createSourceHealth(overrides = {}) {
       }
       const result = await recordHealth(conn, {
         churchId, provider, batchId, expectedSource: expected, sourceName: observed.name,
-        sourceStatus: 'available', checkedAt: time, errorCode: null,
+        sourceStatus: 'available', checkedAt: time, errorCode: null, readToken,
       });
       assertPreviewActive(signal);
       const response = { updated: result.updated, notified: false, adminCount: 0 };
@@ -111,7 +111,7 @@ function createSourceHealth(overrides = {}) {
   }
 
   async function recordActiveSourceFailure({
-    churchId, provider, batchId, expectedSource, code, checkedAt,
+    churchId, provider, batchId, expectedSource, code, checkedAt, notifyOnError = false, readToken,
     connectionExpectation = null, signal = null,
   }) {
     const expected = normalizeSource(provider, expectedSource);
@@ -129,10 +129,11 @@ function createSourceHealth(overrides = {}) {
       }
       const result = await recordHealth(conn, {
         churchId, provider, batchId, expectedSource: expected, sourceName: null,
-        sourceStatus, checkedAt: time, errorCode,
+        sourceStatus, checkedAt: time, errorCode, readToken,
       });
       assertPreviewActive(signal);
-      if (!result.updated || sourceStatus !== 'missing' || result.priorSourceStatus === 'missing') {
+      const shouldNotify = sourceStatus === 'missing' || (provider === 'planning_center' && notifyOnError);
+      if (!result.updated || !shouldNotify || result.priorSourceStatus === sourceStatus) {
         const response = { updated: result.updated, notified: false, adminCount: 0 };
         assertPreviewActive(signal);
         return response;
@@ -141,7 +142,10 @@ function createSourceHealth(overrides = {}) {
       const admins = await query(conn,
         `SELECT id FROM users WHERE church_id = ? AND role = 'admin' AND is_active = 1`, [churchId]);
       assertPreviewActive(signal);
-      const notice = missingNotification(provider, result.sourceName, result.batchName);
+      const notice = sourceStatus === 'missing' ? missingNotification(provider, result.sourceName, result.batchName) : {
+        title: 'Planning Center list needs review',
+        message: `Planning Center could not completely read “${result.sourceName}”. Check the list in Settings → Integrations. No people were archived by this run.`,
+      };
       for (const admin of admins) {
         assertPreviewActive(signal);
         await write(conn, `INSERT INTO notifications (user_id, title, message, notification_type, church_id)

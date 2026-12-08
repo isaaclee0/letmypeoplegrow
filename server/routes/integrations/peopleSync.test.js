@@ -267,6 +267,16 @@ test('GET /runs merges and caps recent runs across providers, most recent first'
   });
 });
 
+test('GET /runs scopes a provider-specific limit to the authenticated church', async () => {
+  const calls = [];
+  await withServer({ listAllRecentRuns: async (...args) => { calls.push(args); return []; } },
+    { user: ADMIN_USER }, async base => {
+      assert.equal((await requestJson(base + '/runs?provider=planning_center&limit=10')).status, 200);
+      assert.equal((await requestJson(base + '/runs?provider=other')).status, 400);
+    });
+  assert.deepEqual(calls, [[ADMIN_USER.church_id, 10, 'planning_center']]);
+});
+
 test('GET /runs never echoes a run\'s raw stored errorMessage — only a fixed message keyed by errorCode', async () => {
   // runRepository's own stored errorMessage passes a credential-focused
   // sanitizer at WRITE time, but that is a narrower bar than the rest of

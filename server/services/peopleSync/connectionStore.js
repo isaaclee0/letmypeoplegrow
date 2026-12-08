@@ -105,6 +105,11 @@ async function getConnectionGeneration(churchId, provider) {
 }
 
 async function advanceConnectionGenerationWithConnection(conn, { churchId, provider }) {
+  if (provider === 'planning_center') {
+    await conn.query('UPDATE people_sync_batches SET membership_source_revision = NULL WHERE church_id = ? AND provider = ?', [churchId, provider]);
+    await conn.query('UPDATE people_sync_settings SET pending_list_removal_review = NULL WHERE church_id = ?', [churchId]);
+    await conn.query('DELETE FROM planning_center_directory WHERE church_id = ?', [churchId]);
+  }
   await conn.query(
     `INSERT INTO integration_connection_generations
        (church_id, provider, generation)

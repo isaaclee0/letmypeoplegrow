@@ -18,6 +18,7 @@ const {
   setSessionState,
 } = require('../services/attendanceSessionState');
 
+const regularGuard = require('../services/peopleSync/regularGuard');
 const { readVisitorDetails, saveVisitorDetails } = require('../services/attendanceVisitorDetails');
 const { hasAssignedRegulars } = require('../services/gatheringRoster');
 
@@ -1471,7 +1472,8 @@ router.get('/:gatheringTypeId/:date/full', disableCache, requireGatheringAccess,
       regularRosterDeferred: !!gathering.regular_roster_deferred,
       hasAssignedRegulars: !!gathering.has_regulars,
       hasRecordedAttendance: sessions[0]?.session_status === 'held' || !!sessions[0]?.has_records,
-      rosterManagedBy: gathering.people_editing_locked && gathering.authority_provider !== 'none'
+      rosterManagedBy: gathering.authority_provider === 'planning_center' ||
+        (gathering.people_editing_locked && gathering.authority_provider !== 'none')
         ? gathering.authority_provider : null,
       excludedFromStats: sessions.length > 0 ? (sessions[0].excluded_from_stats === 1) : false,
       showBackgroundCheckStatus,
@@ -2720,6 +2722,9 @@ router.post('/:gatheringTypeId/:date/regulars', requireGatheringAccess, auditLog
     if (!people || people.length === 0) {
       return res.status(400).json({ error: 'People information is required' });
     }
+
+    const blocked = await regularGuard.check(req.user.church_id, 'create-regular');
+    if (blocked) return res.status(blocked.status).json(blocked.body);
 
     await Database.transaction(async (conn) => {
       await ensureAndFinalizeStandardSession(conn, req, gatheringTypeId, date);

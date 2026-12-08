@@ -1,3 +1,4 @@
+import { archiveHoldMessage } from './OutsideSourceArchiveDecisions';
 // Prototype: one list of people to sort, each with its recommended answer
 // already chosen. Dev-only until the design settles (see
 // src/dev/SyncDecisionPrototypePage.tsx). Submits the same signed
@@ -82,7 +83,7 @@ const unresolvedCopy: Record<string, string> = {
   invalid_existing_family_link: 'The existing household link needs checking first.',
   missing_family_name: 'The source household needs a name before LMPG can use it.',
   multiple_provider_households: 'Some people belong to more than one source household. LMPG supports one family per person and can’t choose between them automatically.',
-  unknown_household_membership: 'Household details are incomplete or inconsistent in this sync. Refresh the review; if this persists, the connection or sync needs checking.',
+  unknown_household_membership: 'The source household’s details are incomplete or don’t agree with each other. Check the household in your source system; LMPG leaves this family unchanged until they match.',
   conflicting_family_ownership: 'This LMPG family is already linked to a different household.',
 };
 
@@ -140,7 +141,7 @@ function describe(
     const label = action?.linkRequired ? 'Link and archive' : 'Archive in LMPG';
     const selected = choice.kind === 'accept';
     return {
-      reason: 'Active in Planning Center, but outside every enabled sync list.',
+      reason: archiveHoldMessage(action?.archiveHoldReason) || 'Active in Planning Center, but outside every enabled sync list.',
       options: [
         { key: 'accept', choice: { kind: 'accept' }, statement: label,
           consequence: action?.linkRequired ? `Link ${nameOf(local)} to ${nameOf(external)} and archive their existing LMPG record` : 'Archive their existing LMPG record; keep the Planning Center link' },

@@ -277,7 +277,7 @@ export default function AuthorityReviewWorkspace({
     await refreshAfterApply();
   };
 
-  const initialSelections = activateInitialSync && review ? initialSyncSelections(review) : null;
+  const initialSelections = activateInitialSync && review && review.plan.provider !== 'planning_center' ? initialSyncSelections(review) : null;
   const automaticPending = initialSelections !== null && review !== null
     && (automaticAttemptRef.current !== review.reviewToken || state === 'applying');
 

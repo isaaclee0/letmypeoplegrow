@@ -65,6 +65,29 @@ function isPlainObject(value) {
 
 // ─── Settings (people_sync_settings) ────────────────────────────────────────
 
+// Active regulars with no link to the active people source. The Planning
+// Center setup banner shows this count before a review runs; the review
+// itself narrows it further (people with a pending match suggestion are
+// decided in that suggestion's own section). null when no source is active.
+async function countUnlinkedActiveRegulars(conn, churchId, provider) {
+  if (provider !== 'planning_center' && provider !== 'elvanto') return null;
+  const legacyLink = provider === 'planning_center'
+    ? "AND (i.planning_center_id IS NULL OR TRIM(i.planning_center_id) = '')"
+    : '';
+  const [row] = await conn.query(
+    `SELECT COUNT(*) AS count
+       FROM individuals i
+      WHERE i.church_id = ? AND i.is_active = 1 AND (i.people_type = 'regular' OR (? = 'planning_center' AND i.people_type IS NULL))
+        ${legacyLink}
+        AND NOT EXISTS (
+          SELECT 1 FROM external_person_links l
+           WHERE l.church_id = i.church_id AND l.provider = ? AND l.individual_id = i.id
+        )`,
+    [churchId, provider, provider]
+  );
+  return Number(row?.count) || 0;
+}
+
 async function defaultGetSettings(churchId) {
   return Database.transactionForChurch(churchId, async (conn) => {
     const authorityState = await authority.getAuthorityWithConnection(conn, churchId);
@@ -81,6 +104,8 @@ async function defaultGetSettings(churchId) {
       pendingAuthorityProvider: authorityState.pending,
       syncEnabled: policy.syncEnabled,
       peopleEditingLocked: policy.peopleEditingLocked,
+      authoritativeRulesConfirmed: policy.authoritativeRulesConfirmed,
+      unlinkedActiveRegulars: await countUnlinkedActiveRegulars(conn, churchId, authorityState.active),
       elvantoIncludeContacts: row.elvanto_include_contacts === undefined ? true : !!row.elvanto_include_contacts,
       elvantoAlignPeopleType: row.elvanto_align_people_type === undefined ? true : !!row.elvanto_align_people_type,
       fullReconciliationFrequency: row.full_reconciliation_frequency || 'weekly',
@@ -209,7 +234,8 @@ async function defaultUpdateSettings(churchId, patch) {
 
 // ─── Recent runs (merged across every provider) ─────────────────────────────
 
-async function defaultListAllRecentRuns(churchId, limit) {
+async function defaultListAllRecentRuns(churchId, limit, provider) {
+  if (provider) return runRepository.listRecentRuns(churchId, provider, limit);
   const perProvider = await Promise.all(
     RUN_PROVIDERS.map((provider) => runRepository.listRecentRuns(churchId, provider, limit))
   );
@@ -259,6 +285,8 @@ const RUN_ERROR_MESSAGES = {
   SYNC_REVIEW_ALREADY_APPLIED: 'The review had already been applied.',
   SYNC_PLAN_STALE: 'The reviewed plan was out of date.',
   SYNC_SELECTIONS_INVALID: 'The submitted selections were invalid.',
+  SYNC_NOT_FOUND_UNDECIDED: 'A regular not found in Planning Center was left without a decision.',
+  SYNC_SETUP_REVIEW_SCOPE: 'The setup review covers every list and cannot run for one batch.',
   SYNC_BATCH_REQUIRED: 'A batch was required for this run.',
   SYNC_AUTHORITY_MISMATCH: 'The provider was not the active people-sync authority for this church.',
   SYNC_PAUSED: 'People sync is paused for this church.',
@@ -543,7 +571,11 @@ function createPeopleSyncRouter(overrides = {}) {
     try {
       const rawLimit = Number(req.query.limit);
       const limit = Number.isInteger(rawLimit) && rawLimit >= 1 && rawLimit <= 100 ? rawLimit : DEFAULT_RUNS_LIMIT;
-      const runs = await deps.listAllRecentRuns(req.user.church_id, limit);
+      const provider = req.query.provider;
+      if (provider !== undefined && !RUN_PROVIDERS.includes(provider)) {
+        return res.status(400).json({ error: 'Unknown people-sync provider.' });
+      }
+      const runs = await deps.listAllRecentRuns(req.user.church_id, limit, provider);
       res.json({ success: true, runs: runs.map(sanitizeRunForResponse) });
     } catch (err) {
       respondWithError(res, err, 'people-sync GET /runs');

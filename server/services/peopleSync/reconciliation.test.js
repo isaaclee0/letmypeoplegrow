@@ -27,34 +27,69 @@ function fixture(overrides = {}) {
   };
 }
 
-for (const issue of ['explicitly empty', 'different household', 'multiple households', 'duplicate roster owner', 'missing roster', 'missing source member', 'unknown linked member', 'directory veto', 'unlinked family']) {
-  test('matching household still needs review for ' + issue, () => {
-    const input = fixture({
-      automaticLinks: new Map([['bruce',1],['bronwyn',2]]),
-      localPeople: [{id:1,firstName:'Bruce',lastName:'Smith',familyId:10},{id:2,firstName:'Bronwyn',lastName:'Smith',familyId:10}],
-      localFamilies: [{id:10,familyName:'Local family',planningCenterId:'hh'}],
-      familyLinks: [{externalFamilyId:'hh',familyId:10}],
-      externalFamilies: [{id:'hh',name:'Source family',memberExternalIds:['bruce','bronwyn'],householdMemberExternalIds:['bruce','bronwyn','outside']}],
-      householdPeople: [{id:'outside',householdIds:null}],
-    });
-    if (issue === 'explicitly empty') input.householdPeople[0].householdIds = [];
-    if (issue === 'different household') input.householdPeople[0].householdIds = ['other'];
-    if (issue === 'multiple households') input.householdPeople[0].householdIds = ['hh','other'];
-    if (issue === 'duplicate roster owner') input.externalFamilies.push({id:'other',memberExternalIds:[],householdMemberExternalIds:['outside']});
-    if (issue === 'missing roster') delete input.externalFamilies[0].householdMemberExternalIds;
-    if (issue === 'missing source member') input.externalFamilies[0].householdMemberExternalIds = ['bruce','outside'];
-    if (issue === 'unknown linked member') input.externalPeople[0].householdIds = null;
-    if (issue === 'directory veto') input.householdVetoIds = new Set(['bruce']);
-    if (issue === 'unlinked family') {
-      input.familyLinks = [];
-      delete input.localFamilies[0].planningCenterId;
-    }
-    const plan = computePeopleSyncPlan(input);
-    assert.ok(plan.familyConflicts.some(action=>action.externalFamilyId==='hh'));
-    for (const bucket of ['renameFamily','moveFamily','linkFamilies']) assert.deepEqual(plan[bucket],[],bucket);
-    assert.equal(plan.familyConflicts.find(action=>action.externalFamilyId==='hh').resolution,undefined);
+function outsideRelativeFixture({ linked }) {
+  return fixture({
+    automaticLinks: new Map([['bruce',1],['bronwyn',2]]),
+    localPeople: [{id:1,firstName:'Bruce',lastName:'Smith',familyId:10},{id:2,firstName:'Bronwyn',lastName:'Smith',familyId:10}],
+    localFamilies: [{id:10,familyName:'Local family',...(linked ? {planningCenterId:'hh'} : {})}],
+    familyLinks: linked ? [{externalFamilyId:'hh',familyId:10}] : [],
+    externalFamilies: [{id:'hh',name:'Source family',memberExternalIds:['bruce','bronwyn'],householdMemberExternalIds:['bruce','bronwyn','outside']}],
+    householdPeople: [{id:'outside',householdIds:null}],
   });
 }
+
+for (const linked of [true, false]) {
+  for (const issue of ['explicitly empty', 'different household', 'multiple households', 'duplicate roster owner', 'missing roster', 'missing source member', 'unknown linked member', 'directory veto']) {
+    test(`matching ${linked ? 'linked' : 'unlinked'} household still needs review for ${issue}`, () => {
+      const input = outsideRelativeFixture({ linked });
+      if (issue === 'explicitly empty') input.householdPeople[0].householdIds = [];
+      if (issue === 'different household') input.householdPeople[0].householdIds = ['other'];
+      if (issue === 'multiple households') input.householdPeople[0].householdIds = ['hh','other'];
+      if (issue === 'duplicate roster owner') input.externalFamilies.push({id:'other',memberExternalIds:[],householdMemberExternalIds:['outside']});
+      if (issue === 'missing roster') delete input.externalFamilies[0].householdMemberExternalIds;
+      if (issue === 'missing source member') input.externalFamilies[0].householdMemberExternalIds = ['bruce','outside'];
+      if (issue === 'unknown linked member') input.externalPeople[0].householdIds = null;
+      if (issue === 'directory veto') input.householdVetoIds = new Set(['bruce']);
+      const plan = computePeopleSyncPlan(input);
+      assert.ok(plan.familyConflicts.some(action=>action.externalFamilyId==='hh'));
+      for (const bucket of ['renameFamily','moveFamily','linkFamilies']) assert.deepEqual(plan[bucket],[],bucket);
+      assert.equal(plan.familyConflicts.find(action=>action.externalFamilyId==='hh').resolution,undefined);
+    });
+  }
+}
+
+// A youth List includes the children but not their parents. Planning Center
+// returns the parents only as Household roster context, without their own
+// household memberships. The local family already holds exactly the linked
+// children, so linking it claims nobody else and needs no review.
+test('unlinked exact family links despite an unknown relative outside the source', () => {
+  const plan = computePeopleSyncPlan(outsideRelativeFixture({ linked: false }));
+  assert.deepEqual(plan.familyConflicts, []);
+  assert.equal(plan.linkFamilies.length, 1);
+  assert.equal(plan.linkFamilies[0].externalFamilyId, 'hh');
+  assert.equal(plan.linkFamilies[0].familyId, 10);
+  assert.equal(plan.linkFamilies[0].automatic, true);
+  for (const bucket of ['renameFamily','moveFamily']) assert.deepEqual(plan[bucket],[],bucket);
+});
+
+test('unlinked family with an unlinked extra resident still needs review despite an unknown outside relative', () => {
+  const input = outsideRelativeFixture({ linked: false });
+  input.localPeople.push({ id: 3, firstName: 'Unrelated', lastName: 'Local', familyId: 10 });
+  const plan = computePeopleSyncPlan(input);
+  assert.ok(plan.familyConflicts.some(action=>action.externalFamilyId==='hh'));
+  assert.deepEqual(plan.linkFamilies, []);
+});
+
+test('split family with an unknown outside relative still needs review before moving anyone', () => {
+  const input = outsideRelativeFixture({ linked: false });
+  input.localPeople[1].familyId = 20;
+  input.localFamilies.push({ id: 20, familyName: 'Second' });
+  const plan = computePeopleSyncPlan(input);
+  const conflict = plan.familyConflicts.find(action=>action.externalFamilyId==='hh');
+  assert.ok(conflict);
+  assert.equal(conflict.resolution, undefined);
+  assert.deepEqual(plan.linkFamilies, []);
+});
 
 for (const membership of ['multiple', 'none']) {
   test(`locally managed people with ${membership} provider households receive no provider family action`, () => {

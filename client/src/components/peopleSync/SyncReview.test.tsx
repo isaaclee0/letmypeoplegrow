@@ -1083,7 +1083,7 @@ describe('SyncReview operation isolation', () => {
       applying: false,
     } as never));
 
-    await user.click(screen.getByRole('button', { name: /Apply/ }));
+    await user.click(screen.getByRole('button', { name: 'Confirm' }));
     expect(onApply).toHaveBeenCalledWith('authority-review-token', expect.any(Object));
   });
 });

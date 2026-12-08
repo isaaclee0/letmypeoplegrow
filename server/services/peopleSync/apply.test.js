@@ -265,18 +265,23 @@ test('skipExternalPersonIds must reference an addition actually offered in the p
   assert.equal(accepted.skipExternalPersonIds.has('ext-1'), true);
 });
 
-test('acceptArchiveIndividualIds must reference a planned archive, unmatched local regular, or ambiguous candidate', () => {
+test('acceptArchiveIndividualIds must reference a planned archive or ambiguous candidate, never a not-found regular', () => {
   const plan = emptyPlan({
     archive: [{ id: 'archive:ext-2:6', externalPersonId: 'ext-2', individualId: 6 }],
-    unmatchedLocalRegulars: [{ id: 'unmatchedLocalRegulars:7', individualId: 7 }],
+    unmatchedLocalRegulars: [{ id: 'unmatchedLocalRegulars:7', individualId: 7, group: 'not_in_pco', externalPersonId: null }],
     ambiguousPeople: [{ id: 'ambiguousPeople:ext-1:x', externalPersonId: 'ext-1', candidateIndividualIds: [3, 4] }],
   });
   assert.throws(
     () => validateSelections(plan, { acceptArchiveIndividualIds: [999] }),
     /not surfaced for review in this plan/i
   );
-  const accepted = validateSelections(plan, { acceptArchiveIndividualIds: [7, 4, 6] });
-  assert.deepEqual([...accepted.acceptedArchiveIndividualIds].sort(), [4, 6, 7]);
+  assert.throws(
+    () => validateSelections(plan, { acceptArchiveIndividualIds: [7], notFoundDecisions: { 7: { action: 'archive' } } }),
+    /use notFoundDecisions/i
+  );
+  const accepted = validateSelections(plan, { acceptArchiveIndividualIds: [4, 6], notFoundDecisions: { 7: { action: 'archive' } } });
+  assert.deepEqual([...accepted.acceptedArchiveIndividualIds].sort(), [4, 6]);
+  assert.deepEqual([...accepted.notFoundDecisions], [[7, { action: 'archive' }]]);
 });
 
 test('an accepted archive cannot collide with an accepted link for the same individual', () => {

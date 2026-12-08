@@ -4,6 +4,7 @@ import { XMarkIcon, PlusIcon } from '@heroicons/react/24/outline';
 import { individualsAPI, familiesAPI, csvImportAPI } from '../../services/api';
 import { generateFamilyName } from '../../utils/familyNameUtils';
 import logger from '../../utils/logger';
+import { REGULARS_FROM_LISTS_NOTE } from '../../utils/authorityLock';
 import { normalizePeopleTable, parsePeopleTable } from '../../utils/peopleTable';
 
 interface PersonForm {
@@ -72,6 +73,7 @@ interface AddPeopleModalProps {
   initialMethod?: 'person' | 'csv' | 'copy-paste';
   embedded?: boolean;
   initialGatheringId?: number;
+  canAddRegulars?: boolean;
 }
 
 const AddPeopleModal: React.FC<AddPeopleModalProps> = ({
@@ -87,6 +89,7 @@ const AddPeopleModal: React.FC<AddPeopleModalProps> = ({
   initialMethod = 'person',
   embedded = false,
   initialGatheringId,
+  canAddRegulars = true,
 }) => {
   const [addModalMode, setAddModalMode] = useState<'person' | 'csv' | 'copy-paste' | 'provider'>('person');
   const [error, setError] = useState('');
@@ -101,8 +104,9 @@ const AddPeopleModal: React.FC<AddPeopleModalProps> = ({
   const [individualSelectedGatherings, setIndividualSelectedGatherings] = useState<{ [key: number]: boolean }>({});
   const [showSiblingPickerFor, setShowSiblingPickerFor] = useState<string | null>(null);
 
+  const defaultPersonType: AddPeopleFormState['personType'] = canAddRegulars ? 'regular' : 'local_visitor';
   const [addPeopleForm, setAddPeopleForm] = useState<AddPeopleFormState>({
-    personType: 'regular',
+    personType: defaultPersonType,
     notes: '',
     persons: [{
       firstName: '',
@@ -302,16 +306,21 @@ const AddPeopleModal: React.FC<AddPeopleModalProps> = ({
   // Sync individual mode state when modal opens
   useEffect(() => {
     if (!isOpen) return;
-    setAddModalMode(allowManual ? initialMethod : 'provider');
-    setIsIndividualMode(defaultMode === 'individual');
+    setAddModalMode(allowManual ? (canAddRegulars ? initialMethod : 'person') : 'provider');
+    // Individual mode and spreadsheet imports only create regulars.
+    setIsIndividualMode(canAddRegulars && defaultMode === 'individual');
     setIndividualCards([
       { id: Date.now().toString(), firstName: '', lastName: '', isChild: false, siblingGroupId: null }
     ]);
     const selectedGatherings = initialGatheringId ? { [initialGatheringId]: true } : {};
     setIndividualSelectedGatherings(selectedGatherings);
-    setAddPeopleForm(value => ({ ...value, selectedGatherings }));
+    setAddPeopleForm(value => ({
+      ...value,
+      selectedGatherings,
+      personType: !canAddRegulars && value.personType === 'regular' ? 'local_visitor' : value.personType,
+    }));
     setShowSiblingPickerFor(null);
-  }, [isOpen, defaultMode, initialMethod, allowManual, initialGatheringId]);
+  }, [isOpen, defaultMode, initialMethod, allowManual, initialGatheringId, canAddRegulars]);
 
   // Modal tab slider functions
   const handleModalTabMouseDown = (e: React.MouseEvent) => {
@@ -576,7 +585,7 @@ const AddPeopleModal: React.FC<AddPeopleModalProps> = ({
 
       // Reset form
       setAddPeopleForm({
-        personType: 'regular',
+        personType: defaultPersonType,
         notes: '',
         persons: [{
           firstName: '',
@@ -757,7 +766,7 @@ const AddPeopleModal: React.FC<AddPeopleModalProps> = ({
 
           {!pendingRefresh && <div role="tablist" aria-label="Ways to add people" className="mb-6 flex flex-wrap gap-2 border-b border-gray-200 pb-2 dark:border-gray-700">
             {([
-              ...(allowManual ? [{ id: 'person', label: 'Add People' }, { id: 'csv', label: 'TSV Upload' }, { id: 'copy-paste', label: 'Copy & Paste' }] : []),
+              ...(allowManual ? [{ id: 'person', label: 'Add People' }, ...(canAddRegulars ? [{ id: 'csv', label: 'TSV Upload' }, { id: 'copy-paste', label: 'Copy & Paste' }] : [])] : []),
               ...(providerContent ? [{ id: 'provider', label: 'Provider import / sync' }] : []),
             ] as const).map(tab => <button key={tab.id} type="button" role="tab" aria-selected={addModalMode === tab.id}
               onClick={() => setAddModalMode(tab.id as typeof addModalMode)}
@@ -781,7 +790,10 @@ const AddPeopleModal: React.FC<AddPeopleModalProps> = ({
           {/* Add People Form */}
           {!pendingRefresh && addModalMode === 'person' && (
             <>
-            {showModeToggle && (
+            {!canAddRegulars && (
+              <p className="mb-4 text-sm text-gray-600 dark:text-gray-300">{REGULARS_FROM_LISTS_NOTE}</p>
+            )}
+            {showModeToggle && canAddRegulars && (
               <div className="mb-4 flex items-center gap-3 p-3 bg-gray-50 dark:bg-gray-700 rounded-lg">
                 <span className="text-sm text-gray-700 dark:text-gray-300 font-medium">
                   Are these people in a family?
@@ -1020,7 +1032,7 @@ const AddPeopleModal: React.FC<AddPeopleModalProps> = ({
                   Person Type
                 </label>
                 <div className="flex space-x-4">
-                  <label className="flex items-center">
+                  {canAddRegulars && <label className="flex items-center">
                     <input
                       type="radio"
                       name="personType"
@@ -1030,7 +1042,7 @@ const AddPeopleModal: React.FC<AddPeopleModalProps> = ({
                       className="h-4 w-4 text-primary-600 focus:ring-primary-500 border-gray-300 dark:border-gray-500"
                     />
                     <span className="ml-2 text-sm text-gray-900 dark:text-gray-100">Regular Member</span>
-                  </label>
+                  </label>}
                   <label className="flex items-center">
                     <input
                       type="radio"

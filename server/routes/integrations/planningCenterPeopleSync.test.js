@@ -422,3 +422,84 @@ test('signed apply can be polled repeatedly without replaying writes, and failed
     });
   });
 });
+
+test('POST setup-review starts a whole-integration setup review as a background job polled like the plan', async () => {
+  let finish;
+  const calls = [];
+  await withServer({
+    getAuthority: async (churchId) => { assert.equal(churchId, ADMIN.church_id); return { active: 'planning_center', pending: null }; },
+    buildReview: async ({ signal, ...input }) => {
+      calls.push(input);
+      return new Promise((resolve) => { finish = resolve; });
+    },
+  }, async (base) => {
+    const pending = await requestJson(`${base}/setup-review?background=1`, { method: 'POST', body: { churchId: 'foreign' } });
+    assert.equal(pending.status, 202);
+    const statusUrl = `${base}/sync/jobs/${pending.body.jobId}`;
+    assert.equal((await requestJson(statusUrl)).status, 202);
+    finish({ reviewToken: 'setup-review-token', plan: { unmatchedLocalRegulars: [] } });
+    assert.deepEqual(await requestJson(statusUrl), {
+      status: 200, body: { success: true, reviewToken: 'setup-review-token', plan: { unmatchedLocalRegulars: [] } },
+    });
+  });
+  assert.deepEqual(calls, [{ churchId: ADMIN.church_id, provider: 'planning_center', batchId: null, trigger: 'setup_review' }]);
+});
+
+test('POST setup-review requires Planning Center as the active people source and no batch scope', async () => {
+  const fail = async () => assert.fail('a rejected setup review reached orchestration');
+  for (const active of ['none', 'elvanto']) {
+    await withServer({ getAuthority: async () => ({ active, pending: null }), buildReview: fail }, async (base) => {
+      const response = await requestJson(`${base}/setup-review?background=1`, { method: 'POST' });
+      assert.equal(response.status, 409);
+      assert.equal(response.body.code, 'SYNC_AUTHORITY_MISMATCH');
+    });
+  }
+  await withServer({ getAuthority: fail, buildReview: fail }, async (base) => {
+    const response = await requestJson(`${base}/setup-review`, { method: 'POST', body: { batchId: 4 } });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.code, 'SYNC_SETUP_REVIEW_SCOPE');
+  });
+  for (const [user, status] of [[{ ...ADMIN, role: 'coordinator' }, 403], [{ id: 9, role: 'admin' }, 401]]) {
+    await withServer({ getAuthority: fail, buildReview: fail }, async (base) => {
+      assert.equal((await requestJson(`${base}/setup-review`, { method: 'POST' })).status, status);
+    }, user);
+  }
+});
+
+test('setup-review previews and apply echo the review trigger, integration scope only', async () => {
+  const calls = [];
+  const deps = Object.fromEntries(['previewLinkCorrections', 'previewHouseholdChoices', 'applyReviewed'].map((method) => [method, async (input) => {
+    calls.push({ method, input });
+    return { reviewToken: 'setup' };
+  }]));
+  const selections = { decisionContractVersion: 2, identityDecisions: {}, notFoundDecisions: { 7: { action: 'archive' } } };
+  await withServer(deps, async (base) => {
+    const post = (path, body) => requestJson(`${base}${path}`, { method: 'POST', body });
+    assert.equal((await post('/sync/preview-link-corrections', { baseReviewToken: 'base', linkCorrections: {}, reviewTrigger: 'setup_review' })).status, 200);
+    assert.equal((await post('/sync/preview-household-choices', { baseReviewToken: 'base', householdChoices: {}, reviewTrigger: 'setup_review' })).status, 200);
+    assert.equal((await post('/sync/apply', { reviewToken: 'setup', selections, reviewTrigger: 'setup_review' })).status, 200);
+    for (const [path, body] of [
+      ['/sync-batches/3/apply', { reviewToken: 'setup', reviewTrigger: 'setup_review' }],
+      ['/sync/apply', { reviewToken: 'setup', reviewTrigger: 'scheduled' }],
+      ['/sync-batches/3/preview-link-corrections', { baseReviewToken: 'base', linkCorrections: {}, reviewTrigger: 'setup_review' }],
+    ]) assert.equal((await post(path, body)).status, 400, path);
+  });
+  const scope = { churchId: ADMIN.church_id, provider: 'planning_center', batchId: null };
+  assert.deepEqual(calls, [
+    { method: 'previewLinkCorrections', input: { ...scope, baseReviewToken: 'base', linkCorrections: {}, trigger: 'setup_review' } },
+    { method: 'previewHouseholdChoices', input: { ...scope, baseReviewToken: 'base', householdChoices: {}, trigger: 'setup_review' } },
+    { method: 'applyReviewed', input: { ...scope, operationKind: 'people_sync', reviewTrigger: 'setup_review', reviewToken: 'setup', selections, userId: ADMIN.id } },
+  ]);
+});
+
+test('an undecided not-found row surfaces its typed code from apply', async () => {
+  await withServer({
+    applyReviewed: async () => {
+      throw new OrchestratorError('SYNC_NOT_FOUND_UNDECIDED', 'Every regular not found in Planning Center needs a decision.', 400);
+    },
+  }, async (base) => {
+    const response = await requestJson(`${base}/sync/apply`, { method: 'POST', body: { reviewToken: 'setup', reviewTrigger: 'setup_review' } });
+    assert.equal(response.status, 400);
+    assert.equal(response.body.code, 'SYNC_NOT_FOUND_UNDECIDED');
+  });
+});

@@ -198,6 +198,7 @@ async function runChurch(churchId, options = {}) {
             churchId, provider, batchId: batch.id, trigger: 'scheduled',
             fetchMode: result.fetchMode, complete: result.complete,
             status: result.status, externalWatermark: result.externalWatermark,
+            ...(provider === 'planning_center' && result.counts ? { counts: result.counts } : {}),
           });
         } catch (recordErr) {
           logger.error(`peopleSync scheduler: failed to record batch result for batch ${batch.id} (church ${churchId}): ${recordErr.message}`);

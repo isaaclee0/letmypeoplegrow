@@ -58,7 +58,7 @@ function peopleSyncRunsTableSql(tableName, ifNotExists = true) {
   church_id TEXT NOT NULL,
   provider TEXT NOT NULL CHECK(provider IN ('planning_center', 'elvanto')),
   batch_id INTEGER,
-  trigger TEXT NOT NULL CHECK(trigger IN ('onboarding', 'manual', 'run_now', 'scheduled', 'authority_switch', 'full_reconciliation', 'people_import')),
+  trigger TEXT NOT NULL CHECK(trigger IN ('onboarding', 'manual', 'run_now', 'scheduled', 'authority_switch', 'full_reconciliation', 'people_import', 'setup_review')),
   fetch_mode TEXT NOT NULL CHECK(fetch_mode IN ('full', 'incremental')),
   status TEXT NOT NULL CHECK(status IN ('running', 'review_required', 'applied', 'failed', 'cancelled')),
   counts TEXT NOT NULL DEFAULT '{}',
@@ -130,6 +130,20 @@ CREATE TABLE IF NOT EXISTS external_person_links (
 CREATE INDEX IF NOT EXISTS idx_external_person_links_church ON external_person_links(church_id);
 CREATE INDEX IF NOT EXISTS idx_external_person_links_lookup ON external_person_links(church_id, provider, external_person_id);
 CREATE INDEX IF NOT EXISTS idx_external_person_links_individual ON external_person_links(individual_id);
+
+CREATE TABLE IF NOT EXISTS planning_center_directory (
+  church_id TEXT NOT NULL,
+  external_person_id TEXT NOT NULL,
+  first_name TEXT,
+  last_name TEXT,
+  status TEXT,
+  is_child INTEGER,
+  household_ids TEXT,
+  household_names TEXT,
+  fetched_at TEXT NOT NULL,
+  PRIMARY KEY (church_id, external_person_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pco_directory_name ON planning_center_directory(church_id, last_name, first_name);
 
 CREATE TABLE IF NOT EXISTS external_family_links (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -292,6 +306,8 @@ CREATE TABLE IF NOT EXISTS people_sync_settings (
   elvanto_align_people_type INTEGER NOT NULL DEFAULT 1,
   sync_enabled INTEGER NOT NULL DEFAULT 1,
   people_editing_locked INTEGER NOT NULL DEFAULT 1,
+  authoritative_rules_confirmed_at TEXT,
+  pending_list_removal_review TEXT,
   full_reconciliation_frequency TEXT NOT NULL DEFAULT 'weekly',
   full_reconciliation_day INTEGER NOT NULL DEFAULT 1,
   created_at TEXT DEFAULT (datetime('now')),
@@ -325,6 +341,9 @@ CREATE TABLE IF NOT EXISTS people_sync_batches (
   source_external_id TEXT,
   source_name TEXT,
   source_revision INTEGER NOT NULL DEFAULT 1,
+  membership_source_revision INTEGER,
+  membership_read_token TEXT,
+  empty_read_pending_since TEXT,
   draft_source_kind TEXT,
   draft_source_external_id TEXT,
   draft_source_name TEXT,
@@ -390,6 +409,17 @@ CREATE INDEX IF NOT EXISTS idx_people_sync_batch_identity_projection_item_lookup
 ${peopleSyncRunsTableSql('people_sync_runs')}
 CREATE INDEX IF NOT EXISTS idx_people_sync_runs_church ON people_sync_runs(church_id);
 CREATE INDEX IF NOT EXISTS idx_people_sync_runs_lookup ON people_sync_runs(church_id, provider, batch_id, started_at);
+
+-- Which provider people were on each synced list at the last complete read.
+-- Used to warn how many people a list removal would archive.
+CREATE TABLE IF NOT EXISTS people_sync_source_members (
+  church_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  batch_id INTEGER NOT NULL,
+  external_person_id TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  PRIMARY KEY (church_id, provider, batch_id, external_person_id)
+);
 `;
 
 const ONBOARDING_PROGRESS_SCHEMA = `

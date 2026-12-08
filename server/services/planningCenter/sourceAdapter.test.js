@@ -332,3 +332,38 @@ test('basic reconciliation directory excludes custom field data while reading co
   assert.equal(snapshot.complete,true);
   assert.deepEqual(snapshot.memberExternalIds,['outside']);
 });
+
+// A page chain that ends early must not be mistaken for the complete roster:
+// automatic off-list archives depend on list membership being whole.
+for (const kind of ['list', 'directory']) {
+  const firstUrl = kind === 'list'
+    ? `${API}/lists/42/people?per_page=100&include=households.people,field_data`
+    : `${API}/people?per_page=100&include=households.people,field_data`;
+  const secondUrl = `${firstUrl}&page=2`;
+  const read = (meta) => {
+    const options = { accessToken: 'secret', sourceKind: 'planning_center_list', sourceExternalId: '42',
+      request: async ({ url }) => {
+        if (url === `${API}/lists/42`) return response(200, { data: { type: 'List', id: '42', attributes: { name: 'Members' } } });
+        if (url === firstUrl) return response(200, {
+          data: [person('p1')], included: [], links: { next: secondUrl }, ...(meta ? { meta } : {}),
+        });
+        if (url === secondUrl) return response(200, { data: [person('p2')], included: [], links: { next: null }, meta: { total_count: 2 } });
+        return undefined;
+      } };
+    return kind === 'list' ? fetchPlanningCenterSourceSnapshot(options) : fetchPlanningCenterAllSnapshot(options);
+  };
+
+  test(`${kind} read fails as incomplete when the page chain yields fewer people than total_count`, async () => {
+    await assert.rejects(() => read({ total_count: 3 }), { code: 'SYNC_SOURCE_INCOMPLETE' });
+  });
+
+  test(`${kind} read succeeds when the page chain yields exactly total_count people`, async () => {
+    const snapshot = await read({ total_count: 2 });
+    assert.deepEqual(snapshot.memberExternalIds, ['p1', 'p2']);
+  });
+
+  test(`${kind} read keeps current behaviour when total_count is absent`, async () => {
+    const snapshot = await read(null);
+    assert.deepEqual(snapshot.memberExternalIds, ['p1', 'p2']);
+  });
+}

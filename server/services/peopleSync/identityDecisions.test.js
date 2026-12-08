@@ -366,18 +366,27 @@ test('v2 destructive selections use the same plan-scoped validation and link col
       externalPersonId: 'ext-1',
       candidateIndividualIds: [10],
     }],
-    unmatchedLocalRegulars: [{ id: 'unmatchedLocalRegulars:14', individualId: 14 }],
+    archive: [{ id: 'archive:ext-15:15', externalPersonId: 'ext-15', individualId: 15 }],
+    unmatchedLocalRegulars: [{ id: 'unmatchedLocalRegulars:14', individualId: 14, group: 'not_in_pco', externalPersonId: null }],
     renameFamily: [{ id: 'renameFamily:9', familyId: 9, familyName: 'New Name' }],
   });
   const accepted = validateIdentityDecisions(plan, selections(
     { 'ext-1': { outcome: 'accept' } },
     {
-      acceptArchiveIndividualIds: [14],
+      acceptArchiveIndividualIds: [15],
       acceptFamilyRenameIds: ['renameFamily:9'],
     }
   ));
-  assert.deepEqual([...accepted.acceptedArchiveIndividualIds], [14]);
+  assert.deepEqual([...accepted.acceptedArchiveIndividualIds], [15]);
   assert.deepEqual([...accepted.acceptedFamilyRenameIds], ['renameFamily:9']);
+  // A regular not found in Planning Center is archived only through notFoundDecisions.
+  assert.throws(
+    () => validateIdentityDecisions(plan, selections(
+      { 'ext-1': { outcome: 'accept' } },
+      { acceptArchiveIndividualIds: [14] }
+    )),
+    /notFoundDecisions/
+  );
 
   assert.throws(
     () => validateIdentityDecisions(plan, selections(

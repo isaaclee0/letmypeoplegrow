@@ -39,3 +39,13 @@ export function isAuthorityLocked(
 export function authorityLabel(provider: AuthorityProvider): string {
   return provider === 'planning_center' ? 'Planning Center' : provider === 'elvanto' ? 'Elvanto' : 'None';
 }
+
+// While Planning Center owns people, the only way to be a regular is to be on a
+// Planning Center list, so the server (services/peopleSync/regularGuard.js)
+// rejects hand-made regulars regardless of the editing-lock toggle. Mirrors
+// that guard so the UI stops offering those paths. Elvanto is unaffected.
+export function canAddRegulars(authority: AuthorityProvider): boolean {
+  return authority !== 'planning_center';
+}
+
+export const REGULARS_FROM_LISTS_NOTE = 'Regulars come from your Planning Center lists.';

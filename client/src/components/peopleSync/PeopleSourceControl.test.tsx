@@ -695,7 +695,7 @@ describe('PeopleSourceControl', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Use Planning Center as source of truth' }));
     expect(await screen.findByRole('region', { name: 'Planning Center authority review' })).toBeInTheDocument();
 
-    const apply = screen.getByRole('button', { name: /^Apply \d+ selected changes?$/ });
+    const apply = screen.getByRole('button', { name: 'Confirm' });
     expect(apply).toBeEnabled();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Archive Taylor Reed' }));
     expect(apply).toBeDisabled();

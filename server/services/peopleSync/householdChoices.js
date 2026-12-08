@@ -164,8 +164,16 @@ function projectHouseholdChoices(acquired, rawEdits = {}) {
   for (const id of sourceChangedIds) localHouseholdExternalIds.delete(id);
 
   const participantsByGroup = new Map();
-  const activeLinkedIds = (acquired.linkedPeople || []).filter(person => person.state === 'active').map(person => person.id);
-  const placementIds = new Set([...sourceIds, ...activeLinkedIds]);
+  const placementIds = new Set(sourceIds);
+  for (const person of acquired.linkedPeople || []) {
+    if (person.state !== 'active') continue;
+    const local = localPeople.get(establishedId(person.id));
+    // Off-list regulars retain their family when archived. A household move
+    // or a manual household choice would conflict with that same archive.
+    if (acquired.completeActiveListUnion && acquired.settings?.authoritativeRulesConfirmed &&
+        acquired.automaticLinks?.get(person.id) === local?.id && local?.peopleType === 'regular') continue;
+    placementIds.add(person.id);
+  }
   // Provider choices follow this person's current memberships. A single
   // remaining household goes through the ordinary PCO placement pipeline.
   const protectedPreferences = new Set(preferences.keys());

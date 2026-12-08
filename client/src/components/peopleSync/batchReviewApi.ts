@@ -22,21 +22,24 @@ export interface BatchReviewAdapter {
   provider: SyncProvider;
   returnTo: string;
   listBatches: () => Promise<PeopleSyncBatch[]>;
-  loadReview: (batch: PeopleSyncBatch | null) => Promise<PeopleSyncOperationReview>;
+  loadReview: (batch: PeopleSyncBatch | null, reviewTrigger?: 'setup_review') => Promise<PeopleSyncOperationReview>;
   previewCorrections: (
     batch: PeopleSyncBatch | null,
     baseReviewToken: PeopleReviewToken<'people_sync'>,
     linkCorrections: Record<string, EstablishedLinkCorrection>,
+    reviewTrigger?: 'setup_review',
   ) => Promise<PeopleSyncOperationCorrectionPreview>;
   previewHouseholdChoices?: (
     batch: PeopleSyncBatch | null,
     baseReviewToken: PeopleReviewToken<'people_sync'>,
     householdChoices: HouseholdChoiceEdits,
+    reviewTrigger?: 'setup_review',
   ) => Promise<PeopleSyncOperationCorrectionPreview>;
   applyReview: (
     batch: PeopleSyncBatch | null,
     reviewToken: PeopleReviewToken<'people_sync'>,
     selections: PeopleSyncSelections,
+    reviewTrigger?: 'setup_review',
   ) => Promise<PeopleSyncApplyResult>;
 }
 
@@ -53,7 +56,8 @@ function responseBody<T extends object>(data: T & { success?: boolean }): T {
   return body as T;
 }
 
-function assertIntegrationSources(review: Pick<PeopleSyncOperationReview, 'plan'>): void {
+function assertIntegrationSources(review: Pick<PeopleSyncOperationReview, 'plan'>, expectedTrigger?: 'setup_review'): void {
+  if (review.plan.reviewTrigger !== expectedTrigger) throw new Error('The review type changed. Refresh this review.');
   const lists = review.plan.sourceContext?.reviewedLists;
   const validSource = (source: unknown): boolean => {
     if (!source || typeof source !== 'object') return false;
@@ -80,32 +84,33 @@ const planningCenterAdapter: BatchReviewAdapter = {
     const response = await integrationsAPI.getPlanningCenterSyncBatches();
     return response.data.batches;
   },
-  async loadReview(batch) {
+  async loadReview(batch, reviewTrigger) {
     if (batch) assertBatchReviewable(batch, 'planning_center');
-    const response = await (batch ? integrationsAPI.getPlanningCenterBatchPlan(batch.id) : integrationsAPI.getPlanningCenterSyncPlan());
+    const response = await (batch ? integrationsAPI.getPlanningCenterBatchPlan(batch.id) : reviewTrigger === 'setup_review'
+      ? integrationsAPI.startPlanningCenterSetupReview() : integrationsAPI.getPlanningCenterSyncPlan());
     const review = tagLegacyPeopleReview(responseBody(response.data), 'people_sync');
-    if (!batch) assertIntegrationSources(review);
+    if (!batch) assertIntegrationSources(review, reviewTrigger);
     return review;
   },
-  async previewCorrections(batch, baseReviewToken, linkCorrections) {
+  async previewCorrections(batch, baseReviewToken, linkCorrections, reviewTrigger) {
     if (batch) assertBatchReviewable(batch, 'planning_center');
-    const body = { baseReviewToken, linkCorrections };
+    const body = { baseReviewToken, linkCorrections, ...(reviewTrigger && { reviewTrigger }) };
     const response = await (batch ? integrationsAPI.previewPlanningCenterLinkCorrections(batch.id, body) : integrationsAPI.previewPlanningCenterSyncLinkCorrections(body));
     const review = tagLegacyPeopleReview(responseBody(response.data), 'people_sync');
-    if (!batch) assertIntegrationSources(review);
+    if (!batch) assertIntegrationSources(review, reviewTrigger);
     return review;
   },
-  async previewHouseholdChoices(batch, baseReviewToken, householdChoices) {
+  async previewHouseholdChoices(batch, baseReviewToken, householdChoices, reviewTrigger) {
     if (batch) assertBatchReviewable(batch, 'planning_center');
-    const body = { baseReviewToken, householdChoices };
+    const body = { baseReviewToken, householdChoices, ...(reviewTrigger && { reviewTrigger }) };
     const response = await (batch ? integrationsAPI.previewPlanningCenterHouseholdChoices(batch.id, body) : integrationsAPI.previewPlanningCenterSyncHouseholdChoices(body));
     const review = tagLegacyPeopleReview(responseBody(response.data), 'people_sync');
-    if (!batch) assertIntegrationSources(review);
+    if (!batch) assertIntegrationSources(review, reviewTrigger);
     return review;
   },
-  async applyReview(batch, reviewToken, selections) {
+  async applyReview(batch, reviewToken, selections, reviewTrigger) {
     if (batch) assertBatchReviewable(batch, 'planning_center');
-    const body = { reviewToken, selections };
+    const body = { reviewToken, selections, ...(reviewTrigger && { reviewTrigger }) };
     const response = await (batch ? integrationsAPI.applyPlanningCenterBatch(batch.id, body) : integrationsAPI.applyPlanningCenterSync(body));
     return responseBody<PeopleSyncApplyResult>(response.data);
   },

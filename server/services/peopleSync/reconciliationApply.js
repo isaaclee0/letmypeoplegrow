@@ -4,6 +4,7 @@ const linkRepository = require('./linkRepository');
 const authority = require('./authority');
 const reconciliationKeepRepository = require('./reconciliationKeepRepository');
 const { reconciliationKeepFor } = require('./reconciliation');
+const { exceedsArchiveThreshold, unconfirmedEmptyListIds } = require('./archiveGuardrails');
 const { uniquePlanningCenterLinks } = require('./linkedPlanningCenter');
 
 function stale(message) {
@@ -17,13 +18,98 @@ function selectedFamilyResolutions(plan, accepted) {
   return (plan.familyConflicts || []).filter((action) => accepted.acceptedFamilyResolutionIds.has(action.id));
 }
 
+// Only fresh, complete reads supplied by the orchestrator can establish
+// absence. The exact batch/source CAS in apply runs in this same transaction.
+async function assertEstablishedMembership(conn, { churchId, provider, plan, accepted, unattended, reviewedApply,
+  sourceExpectations, batchConfigurationExpectation, archiveEvidence }) {
+  const actions = (plan.archive || []).filter(action => action.reason === 'outside_all_sync_sources' &&
+    (action.automatic || (action.archiveHoldReason && accepted.acceptedArchiveIndividualIds.has(action.individualId))));
+  const restores = archiveEvidence?.confirmedUnion ? (plan.reactivate || []).filter(
+    action => action.automatic && action.reason === 'provider_reappearance') : [];
+  if (!actions.length && !restores.length) return;
+  if (provider !== 'planning_center' || !plan.authoritative || plan.snapshot?.mode !== 'full' ||
+      !(unattended || reviewedApply?.operationKind === 'people_sync') || reviewedApply?.batchId != null ||
+      !batchConfigurationExpectation?.requireExactSet || !sourceExpectations?.length ||
+      !sourceExpectations.every(expectation => expectation.selectedSource === 'active' && !expectation.draftSourceDigest)) {
+    throw stale('Off-list archiving requires a complete review of every active list.');
+  }
+  const [settings] = await conn.query(
+    `SELECT authority_provider, sync_enabled, authoritative_rules_confirmed_at
+       FROM people_sync_settings WHERE church_id = ?`, [churchId]);
+  if (settings?.authority_provider !== provider || (actions.length && !settings.sync_enabled) || !settings.authoritative_rules_confirmed_at) {
+    throw stale('Planning Center must still manage people with its list rules confirmed and sync enabled.');
+  }
+  const batches = await conn.query(
+    `SELECT id, source_status, source_revision, membership_source_revision, membership_read_token, empty_read_pending_since
+       FROM people_sync_batches
+      WHERE church_id = ? AND provider = ? AND enabled = 1`, [churchId, provider]);
+  const reads = archiveEvidence?.memberIdsByBatch;
+  if (!(reads instanceof Map) || reads.size !== batches.length || !reads.size ||
+      batches.some(batch => batch.source_status !== 'available' || batch.membership_source_revision !== batch.source_revision ||
+        !batch.membership_read_token || archiveEvidence.readTokens?.get(batch.id) !== batch.membership_read_token ||
+        !(reads.get(batch.id) instanceof Set))) {
+    throw stale('One or more active Planning Center lists no longer have a complete healthy read.');
+  }
+  // Another complete read may have landed after this run fetched the lists,
+  // without changing the batch configuration or local identity digest.
+  const recorded = await conn.query(
+    `SELECT m.batch_id, m.external_person_id FROM people_sync_source_members m
+       JOIN people_sync_batches b ON b.church_id = m.church_id AND b.provider = m.provider AND b.id = m.batch_id
+      WHERE m.church_id = ? AND m.provider = ? AND b.enabled = 1`, [churchId, provider]);
+  const expectedMembers = [...reads.values()].reduce((count, ids) => count + ids.size, 0);
+  if (recorded.length !== expectedMembers || recorded.some(row => !reads.get(row.batch_id)?.has(row.external_person_id))) {
+    throw stale('The membership of an active Planning Center list changed.');
+  }
+  const lists = [...reads.values()];
+  const members = new Set(lists.flatMap(ids => [...ids]));
+  if (restores.some(action => !members.has(action.externalPersonId) || archiveEvidence.lifecycleStates?.get(action.externalPersonId) !== 'active')) {
+    throw stale('A Planning Center regular being restored is no longer active on an enabled list.');
+  }
+  for (const action of actions) {
+    if (action.linkRequired !== false || archiveEvidence.lifecycleStates?.get(action.externalPersonId) !== 'active' ||
+        members.has(action.externalPersonId) || (unattended && !action.automatic)) {
+      throw stale('The provider status or list membership of an off-list regular changed.');
+    }
+  }
+  // This run's read recorded the flag (the read-token check above proves it),
+  // so the stored value is the one planning used.
+  const emptyReadPending = new Map(batches.map(batch => [batch.id, batch.empty_read_pending_since != null]));
+  if (actions.some(action => action.automatic) && unconfirmedEmptyListIds(reads, emptyReadPending).length) {
+    throw stale('A Planning Center list is empty. These archives require review.');
+  }
+}
+
+// An admin approving every held off-list archive in a signed review, while an
+// enabled list reads empty, confirms that list is meant to be empty. Leaving
+// any of them for now keeps the suspicion: while a list's empty read is
+// pending, every off-list archive is held, and the ones left could be that
+// list's former members. (Those members can't be told apart here: the empty
+// read already replaced the list's recorded membership.)
+// assertEstablishedMembership has already verified this run's reads for every
+// approved held archive.
+async function confirmApprovedEmptyLists(conn, { churchId, provider, plan, accepted, unattended, reviewedApply, archiveEvidence }) {
+  if (unattended || !reviewedApply || provider !== 'planning_center') return;
+  const held = (plan.archive || []).filter(action => action.reason === 'outside_all_sync_sources' && !action.automatic &&
+    action.archiveHoldReason);
+  const reads = archiveEvidence?.memberIdsByBatch;
+  if (!held.length || held.some(action => !accepted.acceptedArchiveIndividualIds.has(action.individualId)) ||
+      !(reads instanceof Map)) return;
+  for (const [batchId, memberIds] of reads) {
+    if (memberIds?.size) continue;
+    await conn.query(
+      `UPDATE people_sync_batches SET empty_read_pending_since = NULL
+        WHERE church_id = ? AND provider = ? AND id = ? AND enabled = 1 AND empty_read_pending_since IS NOT NULL`,
+      [churchId, provider, batchId]);
+  }
+}
+
 // These flags come exclusively from the freshly rebuilt server plan. Manual
 // selections still need the signed review path even in a mixed plan.
 async function acceptAutomaticActions(conn, { churchId, provider, plan, accepted, unattended, reviewedApply, activateAuthority }) {
   const byBucket = [
     ['archive', 'acceptedArchiveIndividualIds'], ['familyConflicts', 'acceptedFamilyResolutionIds'],
     ['removeFromGathering', 'acceptedGatheringRemovalIds'], ['renameFamily', 'acceptedFamilyRenameIds'],
-    ['updateManagedFields', null], ['linkFamilies', null],
+    ['updateManagedFields', null], ['linkFamilies', null], ['reactivate', null],
   ];
   if (unattended && byBucket.some(([, key]) => key && accepted[key].size)) throw stale('Manual selections require a signed review.');
   const actions = byBucket.flatMap(([bucket, key]) => (plan[bucket] || [])
@@ -33,15 +119,24 @@ async function acceptAutomaticActions(conn, { churchId, provider, plan, accepted
       plan.operationKind === 'people_import' || plan.snapshot?.mode !== 'full') throw stale('Automatic changes require an authoritative Planning Center sync.');
   const state = await authority.getAuthorityWithConnection(conn, churchId);
   if (state.active !== provider && !(activateAuthority && reviewedApply && state.pending === provider)) throw stale('The people-sync authority changed.');
-  const locals = await conn.query('SELECT id, planning_center_id AS planningCenterId FROM individuals WHERE church_id = ?', [churchId]);
+  const locals = await conn.query(
+    'SELECT id, planning_center_id AS planningCenterId, is_active, people_type FROM individuals WHERE church_id = ?', [churchId]);
   const links = await conn.query('SELECT external_person_id AS externalPersonId, individual_id AS individualId FROM external_person_links WHERE church_id = ? AND provider = ?', [churchId, provider]);
   const pairs = uniquePlanningCenterLinks({ churchId, individuals: locals, personLinks: links });
+  const offListCount = actions.filter(({ action }) => action.reason === 'outside_all_sync_sources').length;
+  if (offListCount) {
+    const linkedIds = new Set(pairs.values());
+    const regulars = locals.filter(local => linkedIds.has(local.id) && local.is_active && (local.people_type ?? 'regular') === 'regular');
+    if (exceedsArchiveThreshold(offListCount, regulars.length)) throw stale('These archives now require individual review.');
+  }
   for (const { bucket, key, action } of actions) {
     const members = action.members || action.resolution?.moves || [action];
     if (!members.length || members.some(member => !pairs.has(member.externalPersonId) || pairs.get(member.externalPersonId) !== member.individualId)) {
       throw stale('An established Planning Center person link changed.');
     }
-    if (bucket === 'archive' && !['provider_state_archived','provider_state_deceased'].includes(action.reason)) throw stale('Automatic archive requires a terminal provider status.');
+    if (bucket === 'archive' && !['provider_state_archived', 'provider_state_deceased', 'outside_all_sync_sources'].includes(action.reason)) {
+      throw stale('The automatic archive reason changed.');
+    }
     if (accepted.keptReconciliationIds.has(action.id)) throw stale('An automatic change conflicts with a keep selection.');
     if (action.externalFamilyId) {
       const owners = await conn.query('SELECT id FROM families WHERE church_id = ? AND planning_center_id = ?', [churchId, action.externalFamilyId]);
@@ -222,4 +317,4 @@ async function persistReconciliationKeeps(conn, { churchId, provider, plan, acce
   }
 }
 
-module.exports = { acceptAutomaticActions, assertReconciliationAuthority, applyReviewedFamilies, removeReviewedLegacyMembership, persistReconciliationKeeps };
+module.exports = { assertEstablishedMembership, confirmApprovedEmptyLists, acceptAutomaticActions, assertReconciliationAuthority, applyReviewedFamilies, removeReviewedLegacyMembership, persistReconciliationKeeps };

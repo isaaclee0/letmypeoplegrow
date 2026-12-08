@@ -151,6 +151,51 @@ test('migrated legacy PCO history keeps prior scheduling separate from disabled 
   });
 });
 
+test('removing the last list holds regulars for an explicit, current archive selection', async () => {
+  await withRouteChurchDb(async churchId => {
+    const batch = await batchRepository.createBatch({ churchId, provider: 'planning_center', name: 'Members',
+      initialDraftSource: { kind: 'planning_center_list', externalId: 'members', name: 'Members' } });
+    await Database.query(`UPDATE people_sync_batches SET source_external_id = draft_source_external_id,
+      draft_source_external_id = NULL WHERE church_id = ? AND id = ?`, [churchId, batch.id]);
+    await Database.query(`UPDATE people_sync_settings SET authority_provider = 'planning_center',
+      authoritative_rules_confirmed_at = datetime('now') WHERE church_id = ?`, [churchId]);
+    for (const [id, type] of [[101, null], [102, 'regular'], [103, 'local_visitor']]) {
+      await Database.query(`INSERT INTO individuals (church_id,id,first_name,last_name,people_type,planning_center_id)
+        VALUES (?,?,'Example',?,?,?)`, [churchId, id, String(id), type, String(id)]);
+      await Database.query(`INSERT INTO external_person_links (church_id,provider,individual_id,external_person_id,link_source)
+        VALUES (?,'planning_center',?,?,'manual')`, [churchId, id, String(id)]);
+    }
+    const app = await startApp(churchId);
+    const list = '/api/integrations/planning-center/sync-batches';
+    const apply = (id, individualIds) => app.request('/api/integrations/planning-center/list-removal-review/apply',
+      { method: 'POST', body: { reviewId: id, individualIds } });
+    try {
+      assert.equal((await app.request(`${list}/${batch.id}/removal-impact`)).body.onlyOnThisList, null);
+      assert.equal((await app.request(`${list}/${batch.id}`, { method: 'DELETE' })).status, 200);
+      const held = (await app.request(list)).body.pendingRemoval;
+      assert.deepEqual(held.people.map(person => person.individualId), [101, 102]);
+      assert.equal((await app.request(list)).body.pendingRemoval.id, held.id);
+      assert.equal((await apply(held.id, [103])).status, 409);
+      assert.equal((await apply(held.id, [101])).body.archived, 1);
+      assert.equal((await apply(held.id, [101])).status, 409);
+      const remaining = (await app.request(list)).body.pendingRemoval;
+      assert.deepEqual(remaining.people.map(person => person.individualId), [102]);
+      const log = await Database.query("SELECT record_id FROM audit_log WHERE church_id = ? AND action = 'PEOPLE_SYNC_ARCHIVE'", [churchId]);
+      assert.deepEqual(log.map(row => row.record_id), [101]);
+      const draft = await batchRepository.createBatch({ churchId, provider: 'planning_center', name: 'New list',
+        initialDraftSource: { kind: 'planning_center_list', externalId: 'new', name: 'New list' } });
+      assert.equal((await apply(remaining.id, [102])).status, 409);
+      assert.equal((await app.request(`${list}/${draft.id}`, { method: 'DELETE' })).status, 200);
+      const resumed = (await app.request(list)).body.pendingRemoval;
+      assert.deepEqual(resumed.people.map(person => person.individualId), [102]);
+      const active = await Database.query('SELECT id FROM individuals WHERE church_id = ? AND is_active = 1 ORDER BY id', [churchId]);
+      assert.deepEqual(active.map(row => row.id), [102, 103]);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 test('retired legacy PCO deletion survives restart without removing people, links, attendance, or gathering membership', async () => {
   await withRouteChurchDb(async (churchId) => {
     const legacyRow = await Database.query(
