@@ -624,8 +624,8 @@ test('scheduled PCO result stores applied counts separately from held archives',
     const batch = await createBatch({ churchId, provider: 'planning_center', name: 'Members' });
     await recordBatchResult({ churchId, provider: 'planning_center', batchId: batch.id, trigger: 'scheduled',
       fetchMode: 'full', complete: true, status: 'review_required', externalWatermark: null,
-      counts: { archive: 0, reactivate: 1, pendingArchives: 6, skipped: 10 } });
+      counts: { archive: 0, reactivate: 1, pendingArchives: 6, familyNamesUpdated: 1, renameFamily: 2, skipped: 10 } });
     assert.deepEqual(JSON.parse((await getBatch(churchId, 'planning_center', batch.id)).lastSyncResult),
-      { status: 'review_required', counts: { archive: 0, reactivate: 1, pendingArchives: 6 } });
+      { status: 'review_required', counts: { archive: 0, reactivate: 1, pendingArchives: 6, familyNamesUpdated: 1 } });
   });
 });

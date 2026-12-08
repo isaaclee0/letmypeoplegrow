@@ -477,7 +477,7 @@ async function recordActiveSourceHealthWithConnection(conn, {
 }
 
 const DISPLAY_COUNT_KEYS = ['addPeople', 'updateManagedFields', 'linkPeople', 'archive', 'reactivate',
-  'addFamilies', 'linkFamilies', 'gatheringAssigned', 'gatheringRemoved', 'pendingArchives'];
+  'addFamilies', 'linkFamilies', 'familyNamesUpdated', 'gatheringAssigned', 'gatheringRemoved', 'pendingArchives'];
 
 function batchResultSummary(provider, status, counts) {
   if (provider !== 'planning_center' || !counts) return status;

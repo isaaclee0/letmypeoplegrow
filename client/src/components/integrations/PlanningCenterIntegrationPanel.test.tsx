@@ -453,11 +453,14 @@ describe('PlanningCenterIntegrationPanel source drafts', () => {
         { ...batch, lastSyncAt: '2026-12-02T00:00:00Z', lastSyncResult: {
           status: 'review_required', counts: { archive: 3, reactivate: 1, pendingArchives: 6 } } },
         { ...batch, id: 13, name: 'Youth', lastSyncAt: '2026-12-02T00:00:00Z', lastSyncResult: 'applied' },
+        { ...batch, id: 14, name: 'Leaders', lastSyncAt: '2026-12-02T00:00:00Z', lastSyncResult: {
+          status: 'applied', counts: { familyNamesUpdated: 1 } } },
       ] },
     } as never);
     renderPanel();
     expect(await screen.findByText(/Run total · 3 people archived · 1 person reactivated · 6 archives awaiting review/)).toBeInTheDocument();
     expect(screen.getByText(/Last run .*applied\./)).toBeInTheDocument();
+    expect(screen.getByText(/Run total · 1 family renamed/)).toBeInTheDocument();
   });
 
   it('shows committed lifecycle changes when another decision in the run still requires review', async () => {

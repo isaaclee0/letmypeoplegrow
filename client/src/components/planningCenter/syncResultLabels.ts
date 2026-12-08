@@ -8,6 +8,7 @@ const labels: Record<string, [string, string]> = {
   pendingReactivations: ['reactivation awaiting review', 'reactivations awaiting review'],
   addFamilies: ['family added', 'families added'],
   linkFamilies: ['family linked', 'families linked'],
+  familyNamesUpdated: ['family renamed', 'families renamed'],
   gatheringAssigned: ['gathering assignment added', 'gathering assignments added'],
   gatheringRemoved: ['gathering assignment removed', 'gathering assignments removed'],
 };
