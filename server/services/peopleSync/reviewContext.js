@@ -344,9 +344,20 @@ function buildLocalIdentityDigest({
   return crypto.createHash('sha256').update(JSON.stringify(contract)).digest('hex');
 }
 
-function buildReviewDirectory({ externalPeople = [], externalFamilies = [], localPeople = [], localFamilies = [], reviewContext = {} } = {}) {
+function buildReviewDirectory({ externalPeople = [], externalFamilies = [], localPeople = [], localFamilies = [], familyLinks = [], reviewContext = {} } = {}) {
+  const external = buildDirectoryEntries(externalPeople, externalFamilies);
+  const families = familyById(localFamilies);
+  const links = new Map(familyLinks.map(link => [String(link.externalFamilyId), String(link.familyId)]));
+  for (const [id, entry] of Object.entries(reviewContext?.identities || {})) {
+    const householdId = entry.createPerson?.externalFamilyId;
+    if (!householdId || !external[id]) continue;
+    const localId = links.get(String(householdId));
+    const family = families.get(localId);
+    if (family) external[id].linkedLocalFamily = { id: Number(family.id), name: text(family.familyName ?? family.name) };
+    else if (localId === undefined) external[id].linkedLocalFamily = null;
+  }
   return {
-    external: buildDirectoryEntries(externalPeople, externalFamilies),
+    external,
     local: buildDirectoryEntries(localPeople, localFamilies, { local: true, reviewContext }),
   };
 }

@@ -443,13 +443,17 @@ function stripRawFields(action) {
 // plan.js's own bucket shapes are already lean (scalar fields only), but
 // this stays defensive against a future plan.js change embedding a raw
 // external-person fragment on an action.
-function sanitizePlanForReview(plan, externalPeople = [], localPeople = [], externalFamilies = [], localFamilies = []) {
+function sanitizePlanForReview(plan, externalPeople = [], localPeople = [], externalFamilies = [], localFamilies = [], familyLinks = []) {
   const sanitized = {
     provider: plan.provider,
     authoritative: plan.authoritative,
     snapshot: { fetchedAt: plan.snapshot.fetchedAt, mode: plan.snapshot.mode },
     reviewContext: plan.reviewContext,
-    people: buildReviewDirectory({ externalPeople, externalFamilies, localPeople, localFamilies, reviewContext: plan.reviewContext }),
+    people: buildReviewDirectory({
+      externalPeople, externalFamilies, localPeople, localFamilies,
+      familyLinks: [...familyLinks, ...(plan.linkFamilies || [])],
+      reviewContext: plan.reviewContext,
+    }),
   };
   for (const bucket of BUCKETS) {
     sanitized[bucket] = (plan[bucket] || []).map(stripRawFields);
@@ -1560,7 +1564,7 @@ async function buildReview({
       decisionContractVersion: DECISION_CONTRACT_VERSION,
       summary: summarizePlan(body.plan),
       coverage: reviewCoverage(body),
-      plan: sanitizePlanForReview(body.plan, body.externalPeople, body.individuals, body.snapshot.families, body.families),
+      plan: sanitizePlanForReview(body.plan, body.externalPeople, body.individuals, body.snapshot.families, body.families, body.familyLinks),
       snapshot: { fetchedAt: body.plan.snapshot.fetchedAt, mode: body.plan.snapshot.mode },
     };
   } catch (err) {
@@ -1648,7 +1652,7 @@ async function previewLinkCorrections({
     coverage: reviewCoverage(corrected),
     plan: sanitizePlanForReview(
       corrected.plan, corrected.externalPeople, corrected.individuals,
-      corrected.snapshot.families, corrected.families
+      corrected.snapshot.families, corrected.families, corrected.familyLinks
     ),
     snapshot: { fetchedAt: corrected.plan.snapshot.fetchedAt, mode: corrected.plan.snapshot.mode },
   };
@@ -1755,7 +1759,7 @@ async function previewAuthoritySwitch({
       decisionContractVersion: DECISION_CONTRACT_VERSION,
       summary: summarizePlan(body.plan),
       coverage: reviewCoverage(body),
-      plan: sanitizePlanForReview(body.plan, body.externalPeople, body.individuals, body.snapshot.families, body.families),
+      plan: sanitizePlanForReview(body.plan, body.externalPeople, body.individuals, body.snapshot.families, body.families, body.familyLinks),
       snapshot: { fetchedAt: body.plan.snapshot.fetchedAt, mode: body.plan.snapshot.mode },
       authority: authorityState,
       authorityPreviewId: stagedThisPreview ? authorityPreviewId : null,

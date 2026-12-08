@@ -89,7 +89,7 @@ function selectedIndividualId(row: ReviewIdentityRow): number | null {
 
 function localFamilyFor(row: ReviewIdentityRow): PeopleSyncFamilyDisplay | undefined {
   if (row.localPerson) return row.localFamily;
-  if (row.status === 'adding' || row.status === 'skipped' || row.status === 'corrected') {
+  if (row.creationFamilyName === null || row.status === 'skipped' || row.status === 'corrected') {
     return { state: 'none' };
   }
   return undefined;
@@ -510,7 +510,9 @@ const IdentityReviewTable = forwardRef<IdentityReviewTableHandle, IdentityReview
       unnamedLabel="Unnamed household"
     />
   );
-  const localFamily = (row: ReviewIdentityRow) => (
+  const localFamily = (row: ReviewIdentityRow) => row.creationFamilyName ? (
+    <p className="font-medium text-gray-700 dark:text-gray-200">{row.creationFamilyName}</p>
+  ) : (
     <FamilyContext
       family={localFamilyFor(row)}
       noneLabel="No family"

@@ -8,6 +8,7 @@ import { Listbox, ListboxButton, ListboxOption, ListboxOptions } from '@headless
 import { CheckCircleIcon, ChevronDownIcon, ExclamationCircleIcon } from '@heroicons/react/20/solid';
 import PeoplePickerDialog from './PeoplePickerDialog';
 import OutsideSourceReviewSection from './OutsideSourceReviewSection';
+import { creationFamilyNames } from './creationFamilyNames';
 import GatheringReviewFilter, { filterGatheringReview, reviewGatherings, type ReviewGathering } from './GatheringReviewFilter';
 import { withoutCoveredHouseholdWarnings } from './HouseholdChoiceEditor';
 import UnresolvedLinkWarnings, { unresolvedLinkedPeople } from './UnresolvedLinkWarnings';
@@ -127,6 +128,7 @@ function describe(
   choice: DecisionChoice,
   groupTitle: string,
   providerName: string,
+  familyNames: ReturnType<typeof creationFamilyNames>,
 ): DecisionView {
   const plan = review.plan;
   const directory = plan.people || { external: {}, local: {} };
@@ -164,8 +166,7 @@ function describe(
     const linked = choice.kind === 'link' ? directory.local[String(choice.individualId)] : undefined;
     const household = directory.external[decision.externalId]?.family;
     const create = entry?.createPerson;
-    const singlePersonFamilyName = plan.addFamilies.find((family) => family.singlePersonExternalId === decision.externalId)?.familyName
-      || create?.singlePersonFamilyName;
+    const familyNameOnCreate = familyNames.get(decision.externalId);
     const gatheringCount = entry?.gatheringAssignments?.length || 0;
     const gatheringConsequence = gatheringCount > 0
       ? <Muted>Joins {gatheringCount} attendance {gatheringCount === 1 ? 'list' : 'lists'} in this sync</Muted>
@@ -173,8 +174,8 @@ function describe(
     const newPersonDetails = [
       create?.peopleType === 'regular' ? 'Regular' : create?.peopleType === 'local_visitor' ? 'Local visitor' : 'Visitor',
       create?.isChild ? 'child' : null,
-      singlePersonFamilyName ? `in ${quote(singlePersonFamilyName)}`
-        : household?.state === 'known' ? `in ${quote(household.name)}` : 'no family',
+      familyNameOnCreate ? `in ${quote(familyNameOnCreate)}`
+        : familyNameOnCreate === null ? 'no family' : 'family unavailable',
     ].filter(Boolean).join(', ');
     const options: Option[] = [];
     if (suggestedId !== null) {
@@ -365,9 +366,11 @@ export default function SyncDecisionList({
     else setChoices((current) => ({ ...current, [decision.id]: option.choice }));
   };
 
+  const selections = useMemo(() => toSelections(review, groups, choices), [review, groups, choices]);
+  const familyNames = useMemo(() => creationFamilyNames(review.plan, selections), [review.plan, selections]);
   const views = groups.map((group) => ({
     group,
-    rows: group.decisions.map((decision) => ({ decision, view: describe(review, decision, choices[decision.id], group.title, providerName) })),
+    rows: group.decisions.map((decision) => ({ decision, view: describe(review, decision, choices[decision.id], group.title, providerName, familyNames) })),
   }));
   const allRows = views.flatMap((entry) => entry.rows);
   const outsideViews = views.flatMap(({ group, rows }) => rows.filter((row) => row.decision.kind === 'outsideSourceMatch').map((row) => ({
@@ -433,7 +436,7 @@ export default function SyncDecisionList({
     setError(null);
     try {
       await onApply(review.reviewToken, {
-        ...toSelections(review, groups, choices),
+        ...selections,
         ...(review.plan.householdChoices ? { householdChoices: review.plan.householdChoices.edits } : {}),
       });
     } catch (cause) {

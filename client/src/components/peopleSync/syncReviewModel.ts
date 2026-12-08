@@ -1,4 +1,5 @@
 import { personDisplayName } from './PersonIdentitySummary';
+import { creationFamilyNames } from './creationFamilyNames';
 import { buildSyncSelections, initialNotFoundDecisions, type SyncSelectionState } from './syncSelections';
 import type {
   EstablishedLinkCorrection,
@@ -39,6 +40,7 @@ export interface ReviewIdentityRow {
   externalFamily?: PeopleSyncFamilyDisplay;
   localPerson?: PeopleSyncPersonDisplay;
   localFamily?: PeopleSyncFamilyDisplay;
+  creationFamilyName?: string | null;
 }
 
 function directoryFor(review: PeopleSyncReview): PeopleSyncPeopleDirectory {
@@ -93,6 +95,7 @@ export function buildDecisionRows(review: PeopleSyncReview, state: SyncSelection
   if (!context || review.decisionContractVersion !== 2) return [];
 
   const directory = directoryFor(review);
+  const familyNames = creationFamilyNames(review.plan, buildSyncSelections(state));
   const establishedIds = new Set(Object.keys(context.establishedLinks || {}));
   return Object.keys(context.identities)
     .filter((externalId) => !establishedIds.has(externalId))
@@ -115,6 +118,7 @@ export function buildDecisionRows(review: PeopleSyncReview, state: SyncSelection
         decision,
         externalPerson,
         externalFamily: externalPerson?.family,
+        creationFamilyName: status === 'adding' ? familyNames.get(externalId) : undefined,
         ...localDetails(directory, target, fallback),
       };
     })
@@ -181,6 +185,7 @@ function normalizeSearch(value: string): string {
 export function normalizedSearchText(row: ReviewIdentityRow): string {
   return [row.externalPerson, row.externalFamily, row.localPerson, row.localFamily]
     .flatMap(searchableIdentityText)
+    .concat(row.creationFamilyName ?? '')
     .join(' ')
     .normalize('NFKD')
     .toLocaleLowerCase();

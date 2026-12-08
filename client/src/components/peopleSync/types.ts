@@ -493,6 +493,8 @@ export interface PeopleSyncPersonDisplay extends PeopleSyncPersonName {
   // context. Consumers must render that as unavailable rather than assuming
   // the optional display enrichment is present.
   family?: PeopleSyncFamilyDisplay;
+  // LMPG destination of the create payload's provider household, before optional review choices.
+  linkedLocalFamily?: { id: number; name: string } | null;
   matchEligible?: boolean;
 }
 

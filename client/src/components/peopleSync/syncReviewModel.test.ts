@@ -147,6 +147,25 @@ describe('review identity row model', () => {
     expect(established.map((row) => row.externalId)).toEqual(['ext-established']);
   });
 
+  it('updates the creation destination when a household resolution or family rename is selected', () => {
+    const review = reviewWith55Identities();
+    const id = 'ext-02';
+    review.plan.reviewContext!.identities[id].createPerson!.externalFamilyId = 'house-1';
+    review.plan.people!.external[id].linkedLocalFamily = null;
+    review.plan.familyConflicts = [{ id: 'resolve', externalFamilyId: 'house-1',
+      resolution: { kind: 'household', destination: { kind: 'existing', familyId: 12, familyName: 'Existing family' }, moves: [] } }];
+    review.plan.renameFamily = [{ id: 'rename', familyId: 12, familyName: 'Renamed family' }];
+    const familyName = (state: SyncSelectionState) => buildDecisionRows(review, state).find(row => row.externalId === id)?.creationFamilyName;
+    const selected = stateWith({ acceptedFamilyResolutionIds: new Set(['resolve']) });
+
+    expect(familyName(stateWith())).toBeNull();
+    expect(familyName(selected)).toBe('Existing family');
+    selected.acceptedFamilyRenameIds.add('rename');
+    expect(familyName(selected)).toBe('Renamed family');
+    selected.identityDecisions![id] = { outcome: 'defer' };
+    expect(familyName(selected)).toBeUndefined();
+  });
+
   it('sorts decision and established rows by provider family surname', () => {
     const review = reviewWith55Identities();
     review.plan.reviewContext!.identities = Object.fromEntries(

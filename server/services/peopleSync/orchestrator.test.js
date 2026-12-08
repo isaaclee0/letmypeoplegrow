@@ -1171,6 +1171,8 @@ test('review signs durable match context and returns a family-aware directory wi
       { id: 9, firstName: 'Alex', lastName: 'Smith', peopleType: 'regular', familyId: null, isChild: false, isActive: true },
       { id: 10, firstName: 'Durable', lastName: 'Link', peopleType: 'regular', familyId: null, isChild: false, isActive: true },
     ],
+    localFamilies: [{ id: 17, familyName: 'Local Smiths' }],
+    familyLinks: [{ externalFamilyId: 'house-1', familyId: 17 }],
     personLinks: [{ externalPersonId: 'old-link', individualId: 10, missingFullSyncCount: 0 }],
     matchReviewState: {
       exclusions: [{ externalPersonId: 'ext-1', individualId: 9 }],
@@ -1219,6 +1221,7 @@ test('review signs durable match context and returns a family-aware directory wi
     state: 'known', name: 'Smith Household',
     members: [{ firstName: 'Jamie', lastName: 'Smith' }], totalOtherMembers: 1,
   });
+  assert.deepEqual(review.plan.people.external['ext-1'].linkedLocalFamily, { id: 17, name: 'Local Smiths' });
   assert.equal(review.plan.people.local['10'].matchEligible, false);
 });
 

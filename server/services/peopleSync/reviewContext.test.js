@@ -222,11 +222,16 @@ test('builds a lean family directory with explicit household availability and ma
       { id: 12, firstName: 'Also Missing', lastName: 'Family', familyId: 99 },
     ],
     localFamilies: [{ id: 11, familyName: 'Local Smiths' }],
-    reviewContext: { manualCandidateIndividualIds: [7, 9] },
+    familyLinks: [{ externalFamilyId: 'house-1', familyId: 11 }],
+    reviewContext: { manualCandidateIndividualIds: [7, 9], identities: {
+      'ext-1': { createPerson: { externalFamilyId: 'house-1' } },
+      'ext-7': { createPerson: { externalFamilyId: 'missing-household' } },
+    } },
   });
 
   assert.deepEqual(directory.external['ext-1'], {
     firstName: 'Alex', lastName: 'Smith',
+    linkedLocalFamily: { id: 11, name: 'Local Smiths' },
     family: {
       state: 'known', name: 'Smith Household',
       members: [
@@ -240,6 +245,7 @@ test('builds a lean family directory with explicit household availability and ma
   assert.deepEqual(directory.external['ext-5'].family, { state: 'none' });
   assert.deepEqual(directory.external['ext-6'].family, { state: 'unavailable' });
   assert.deepEqual(directory.external['ext-7'].family, { state: 'unavailable' });
+  assert.equal(directory.external['ext-7'].linkedLocalFamily, null);
   assert.deepEqual(directory.external['ext-8'].family, { state: 'unavailable' });
   assert.deepEqual(directory.local['7'], {
     firstName: 'Alex', lastName: 'Smith', matchEligible: true,

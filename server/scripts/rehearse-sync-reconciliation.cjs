@@ -255,7 +255,10 @@ async function rehearse(scenario) {
       baseHolds: state.matchReviewState.holds, projectedHolds: state.matchReviewState.holds,
       sourceExternalIds: new Set(externalPeople.map((person) => person.id)), batches, eligibleByBatch,
     });
-    plan.people = buildReviewDirectory({ externalPeople, externalFamilies, localPeople: state.individuals, localFamilies: state.families, reviewContext: plan.reviewContext });
+    plan.people = buildReviewDirectory({
+      externalPeople, externalFamilies, localPeople: state.individuals, localFamilies: state.families,
+      familyLinks: [...state.familyLinks, ...plan.linkFamilies], reviewContext: plan.reviewContext,
+    });
     const personalFamily = plan.familyConflicts.find((action) => action.resolution?.kind === 'single_person');
     assert.equal(plan.familyConflicts.filter((action) => action.resolution?.kind === 'household').length, 1);
     assert.equal(plan.removeFromGathering.length, 1);

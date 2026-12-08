@@ -307,6 +307,7 @@ function sanitizedReviewPlan(body) {
       body.local.individuals,
       body.snapshot.families,
       body.local.families,
+      body.local.familyLinks,
     ),
     operationKind: 'people_import',
   };

@@ -47,6 +47,32 @@ function newcomer() {
 }
 
 describe('single-person family review', () => {
+  it.each(['personal', 'shared', 'linked'] as const)('shows the %s LMPG destination beside Add new person on desktop and mobile', (kind) => {
+    const review = newcomer();
+    const sourceName = kind === 'personal' ? 'No household' : 'Bultman Household';
+    const destination = kind === 'personal' ? 'BULTMAN, Betty' : 'BULTMAN, Betty and Sam';
+    if (kind !== 'personal') {
+      review.plan.reviewContext!.identities.betty.createPerson!.externalFamilyId = 'house-1';
+      const person = review.plan.people!.external.betty;
+      person.family = { state: 'known', name: sourceName, members: [], totalOtherMembers: 0 };
+      if (kind === 'linked') {
+        review.plan.addFamilies = [];
+        person.linkedLocalFamily = { id: 9, name: destination };
+      } else {
+        review.plan.addFamilies = [{ id: 'new-family:house-1', externalFamilyId: 'house-1', memberExternalIds: ['betty'],
+          familyName: destination, reason: 'all_household_members_new' }];
+      }
+    }
+    render(<SyncReview operationKind="people_sync" provider="planning_center" review={review} onRefresh={vi.fn()} onApply={vi.fn()} applying={false} />);
+    for (const layout of ['desktop', 'mobile']) {
+      const row = within(screen.getByTestId(`${layout}-identity-row-betty`));
+      expect(row.getByText('Add new person')).toBeInTheDocument();
+      expect(row.getByText(sourceName)).toBeInTheDocument();
+      expect(row.getByText(destination)).toBeInTheDocument();
+      expect(row.queryByText('No family')).not.toBeInTheDocument();
+    }
+  });
+
   it('offers a named LMPG family in the current review without claiming PCO has a household', async () => {
     const user = userEvent.setup();
     const onApply = vi.fn();
