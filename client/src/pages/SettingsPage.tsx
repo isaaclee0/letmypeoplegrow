@@ -23,6 +23,8 @@ import {
 } from '@heroicons/react/24/outline';
 import Modal from '../components/Modal';
 
+const profileFieldClass = 'mt-1 block min-h-11 w-full rounded-md border border-gray-500 bg-white text-gray-900 shadow-sm focus:border-primary-500 focus:ring-2 focus:ring-primary-500 dark:border-gray-400 dark:bg-gray-800 dark:text-gray-100';
+
 const SettingsPage: React.FC = () => {
   const { user, updateUser } = useAuth();
   const [activeTab, setActiveTab] = useState<'general' | 'myinfo' | 'notifications' | 'integrations' | 'referrals' | 'data'>('general');
@@ -1043,31 +1045,72 @@ const SettingsPage: React.FC = () => {
               <div className="bg-gray-50 dark:bg-gray-700 rounded-lg p-4 space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">First Name</label>
-                    <input className="mt-1 block w-full border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500" value={profileFirstName} onChange={e => setProfileFirstName(e.target.value)} />
+                    <label htmlFor="profile-first-name" className="block text-sm font-medium text-gray-700 dark:text-gray-300">First Name</label>
+                    <input
+                      id="profile-first-name"
+                      type="text"
+                      autoComplete="given-name"
+                      required
+                      className={profileFieldClass}
+                      value={profileFirstName}
+                      onChange={e => setProfileFirstName(e.target.value)}
+                    />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Last Name</label>
-                    <input className="mt-1 block w-full border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500" value={profileLastName} onChange={e => setProfileLastName(e.target.value)} />
+                    <label htmlFor="profile-last-name" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Last Name</label>
+                    <input
+                      id="profile-last-name"
+                      type="text"
+                      autoComplete="family-name"
+                      required
+                      className={profileFieldClass}
+                      value={profileLastName}
+                      onChange={e => setProfileLastName(e.target.value)}
+                    />
                   </div>
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Primary Contact Method</label>
-                  <select className="mt-1 block w-full border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500" value={profilePrimaryContactMethod} onChange={e => setProfilePrimaryContactMethod(e.target.value as 'email' | 'sms')}>
+                  <label htmlFor="profile-primary-contact" className="block text-sm font-medium text-gray-700 dark:text-gray-300">Primary Contact Method</label>
+                  <select
+                    id="profile-primary-contact"
+                    className={profileFieldClass}
+                    value={profilePrimaryContactMethod}
+                    onChange={e => setProfilePrimaryContactMethod(e.target.value as 'email' | 'sms')}
+                  >
                     <option value="email">Email</option>
                     <option value="sms">SMS</option>
                   </select>
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Email (optional)</label>
-                  <input type="email" className="mt-1 block w-full border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500" value={profileEmail} onChange={e => setProfileEmail(e.target.value)} />
+                  <label htmlFor="profile-email" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    Email{profilePrimaryContactMethod === 'sms' && ' (optional)'}
+                  </label>
+                  <input
+                    id="profile-email"
+                    type="email"
+                    autoComplete="email"
+                    required={profilePrimaryContactMethod === 'email'}
+                    className={profileFieldClass}
+                    value={profileEmail}
+                    onChange={e => setProfileEmail(e.target.value)}
+                  />
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Mobile Number (optional)</label>
-                  <input type="tel" className="mt-1 block w-full border-gray-300 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-100 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500" value={profileMobileNumber} onChange={e => setProfileMobileNumber(e.target.value)} />
+                  <label htmlFor="profile-mobile" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    Mobile Number{profilePrimaryContactMethod === 'email' && ' (optional)'}
+                  </label>
+                  <input
+                    id="profile-mobile"
+                    type="tel"
+                    autoComplete="tel"
+                    required={profilePrimaryContactMethod === 'sms'}
+                    className={profileFieldClass}
+                    value={profileMobileNumber}
+                    onChange={e => setProfileMobileNumber(e.target.value)}
+                  />
                 </div>
 
                 <div className="flex justify-end">
