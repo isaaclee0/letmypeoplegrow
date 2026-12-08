@@ -1,11 +1,11 @@
 // Service Worker for Let My People Grow PWA
-// Generated on 2026-12-02T03:07:03.071Z
-// App Version: 2.4.5
-// Build Timestamp: 1796180823059
+// Generated on 2026-12-08T22:59:59.981Z
+// App Version: 2.4.6
+// Build Timestamp: 1796770799976
 // This handles caching and update notifications
 
-const CACHE_NAME = 'let-my-people-grow-v2.4.5-1796180823059';
-const APP_VERSION = '2.4.5';
+const CACHE_NAME = 'let-my-people-grow-v2.4.6-1796770799976';
+const APP_VERSION = '2.4.6';
 const urlsToCache = [
   '/',
   '/manifest.json',
