@@ -164,6 +164,7 @@ const Layout: React.FC = () => {
     ...(checkInsAvailable ? [
       { name: 'Check-ins', href: '/app/checkins', icon: ClipboardDocumentCheckIcon }
     ] : []),
+    { name: 'My Info', href: '/app/profile', icon: UserCircleIcon },
   ] : [
     { name: 'Attendance', href: '/app/attendance', icon: ClipboardDocumentListIcon },
     { name: 'People', href: '/app/people', icon: UsersIcon },
@@ -180,6 +181,8 @@ const Layout: React.FC = () => {
     ] : []),
     { name: 'Settings', href: '/app/settings', icon: PencilIcon },
   ];
+  const onMyInfoTab = location.pathname === '/app/settings' && new URLSearchParams(location.search).get('tab') === 'myinfo';
+  const isCurrentNavLink = (href: string) => location.pathname === href || (href === '/app/profile' && onMyInfoTab);
 
   const handleLogout = async () => {
     await logout();
@@ -246,8 +249,9 @@ const Layout: React.FC = () => {
                 <Link
                   key={item.name}
                   to={item.href}
+                  aria-current={isCurrentNavLink(item.href) ? 'page' : undefined}
                   className={`${
-                    location.pathname === item.href
+                    isCurrentNavLink(item.href)
                       ? 'bg-secondary-500 text-white shadow-md'
                       : 'text-white hover:bg-primary-600 dark:hover:bg-gray-700 hover:text-white'
                   } ${inviteHint && item.name === 'Users' ? 'ring-2 ring-yellow-300 bg-primary-700' : ''} group flex items-center px-2 py-2 text-base font-medium rounded-md transition-colors duration-200`}
@@ -310,8 +314,9 @@ const Layout: React.FC = () => {
                   <Link
                     key={item.name}
                     to={item.href}
+                    aria-current={isCurrentNavLink(item.href) ? 'page' : undefined}
                     className={`${
-                      location.pathname === item.href
+                      isCurrentNavLink(item.href)
                         ? 'bg-secondary-500 text-white shadow-md'
                         : 'text-white hover:bg-primary-600 dark:hover:bg-gray-700 hover:text-white'
                     } ${inviteHint && item.name === 'Users' ? 'ring-2 ring-yellow-300 bg-primary-700' : ''} group flex items-center px-2 py-2 text-sm font-medium rounded-md transition-colors duration-200`}

@@ -1,6 +1,6 @@
 {
   "name": "let-my-people-grow-client",
-  "version": "2.4.8",
+  "version": "2.4.9",
   "private": true,
   "overrides": {
     "engine.io-client@6.6.8": {
