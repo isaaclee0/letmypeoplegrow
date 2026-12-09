@@ -553,6 +553,53 @@ function backfillProviderNeutralSync(db, churchId) {
   ).run(churchId);
 }
 
+function migrateUserInvitations(db, churchId) {
+  const columns = db.prepare('PRAGMA table_info(user_invitations)').all();
+  if (!columns.length || columns.some(c => c.name === 'user_id')) return;
+  db.prepare('ATTACH DATABASE ? AS login_registry').run(registryDb.name);
+  try {
+    db.transaction(() => {
+      if (db.prepare('PRAGMA table_info(user_invitations)').all().some(c => c.name === 'user_id')) return;
+      db.exec('ALTER TABLE user_invitations ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_inv_user ON user_invitations(church_id, user_id)');
+      // The old send route inserted the invitation, then created its account
+      // in the same transaction. Never infer ownership from a shared contact alone.
+      db.prepare(`
+        UPDATE user_invitations AS i SET user_id = (
+          SELECT CASE WHEN COUNT(*) = 1 THEN MIN(u.id) END FROM users u
+          WHERE u.church_id = i.church_id AND u.is_invited = 1
+            AND LOWER(NULLIF(u.email, '')) IS LOWER(NULLIF(i.email, ''))
+            AND NULLIF(u.mobile_number, '') IS NULLIF(i.mobile_number, '')
+            AND u.created_at BETWEEN i.created_at AND COALESCE(i.expires_at, i.created_at)
+            AND u.first_name IS i.first_name AND u.last_name IS i.last_name AND u.role = i.role
+        ) WHERE i.church_id = ? AND (NULLIF(i.email, '') IS NOT NULL OR NULLIF(i.mobile_number, '') IS NOT NULL)
+          AND NOT EXISTS (
+            SELECT 1 FROM user_invitations other WHERE other.church_id = i.church_id AND other.id != i.id
+              AND LOWER(NULLIF(other.email, '')) IS LOWER(NULLIF(i.email, ''))
+              AND NULLIF(other.mobile_number, '') IS NULLIF(i.mobile_number, '')
+          )
+      `).run(churchId);
+      db.prepare(`UPDATE user_invitations SET accepted = 1 WHERE church_id = ? AND user_id IN (
+        SELECT id FROM users WHERE church_id = ? AND last_login_at IS NOT NULL
+      )`).run(churchId, churchId);
+
+      // Directly added users could be missing from the login registry.
+      // Fill only missing, unambiguous routes and preserve existing links.
+      db.prepare(`INSERT INTO login_registry.user_lookup (church_id, user_id, email, mobile_number)
+        SELECT u.church_id, u.id, u.email, u.mobile_number FROM users u
+        WHERE u.church_id = ? AND u.is_active = 1 AND u.is_invited = 1
+          AND (NULLIF(u.email, '') IS NOT NULL OR NULLIF(u.mobile_number, '') IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM users other WHERE other.church_id = u.church_id AND other.id != u.id
+            AND (LOWER(other.email) = LOWER(u.email) OR other.mobile_number = u.mobile_number))
+          AND NOT EXISTS (SELECT 1 FROM login_registry.user_lookup r WHERE r.church_id = u.church_id
+            AND (r.user_id = u.id OR LOWER(r.email) = LOWER(u.email) OR r.mobile_number = u.mobile_number))
+      `).run(churchId);
+    }).immediate();
+  } finally {
+    db.exec('DETACH DATABASE login_registry');
+  }
+}
+
 function getChurchTxLock(churchId) {
   if (!churchTxLocks.has(churchId)) {
     churchTxLocks.set(churchId, { queue: Promise.resolve(), pending: 0 });
@@ -627,6 +674,8 @@ class Database {
           `).run(churchId, churchId);
         })();
       }
+
+      migrateUserInvitations(db, churchId);
 
       // Migrate gathering_types table
       const gatheringCols = db.prepare('PRAGMA table_info(gathering_types)').all();
@@ -997,14 +1046,14 @@ class Database {
     return Database._runTransaction(db, callback, churchId);
   }
 
-  static async transactionForChurch(churchId, callback, { immediate = false } = {}) {
+  static async transactionForChurch(churchId, callback, { immediate = false, withRegistry = false } = {}) {
     const db = Database.getChurchDb(churchId);
     return Database.setChurchContext(churchId, () =>
-      Database._runTransaction(db, callback, churchId, immediate)
+      Database._runTransaction(db, callback, churchId, immediate, withRegistry)
     );
   }
 
-  static async _runTransaction(db, callback, churchId, immediate = false) {
+  static async _runTransaction(db, callback, churchId, immediate = false, withRegistry = false) {
     const lock = churchId ? getChurchTxLock(churchId) : null;
 
     const run = async () => {
@@ -1016,15 +1065,25 @@ class Database {
         rollback: () => {}
       };
 
-      db.exec(immediate ? 'BEGIN IMMEDIATE' : 'BEGIN');
+      // Keep login routing and church account changes in one commit. Attach
+      // only while holding this church's transaction lock.
+      if (withRegistry) db.prepare('ATTACH DATABASE ? AS login_registry').run(registryDb.name);
       try {
-        const result = await callback(conn);
-        db.exec('COMMIT');
-        return result;
-      } catch (err) {
-        try { db.exec('ROLLBACK'); } catch (_) {}
-        console.error('Database transaction error:', err);
-        throw err;
+        db.exec(immediate ? 'BEGIN IMMEDIATE' : 'BEGIN');
+        try {
+          const result = callback(conn);
+          // Commit synchronous writes before yielding: another church may
+          // need SQLite's registry write lock on the same event loop.
+          const value = typeof result?.then === 'function' ? await result : result;
+          db.exec('COMMIT');
+          return value;
+        } catch (err) {
+          if (db.inTransaction) db.exec('ROLLBACK');
+          if (!err.status) console.error('Database transaction error:', err);
+          throw err;
+        }
+      } finally {
+        if (withRegistry) db.exec('DETACH DATABASE login_registry');
       }
     };
 

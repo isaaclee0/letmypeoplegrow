@@ -23,6 +23,13 @@ router.use('/referrals', require('./referrals'));
 const isDev = process.env.NODE_ENV === 'development';
 const devBypassEnabled = process.env.AUTH_DEV_BYPASS === 'true';
 
+async function recordLogin(churchId, userId) {
+  await Database.transactionForChurch(churchId, conn => {
+    conn.query("UPDATE users SET last_login_at = datetime('now') WHERE id = ? AND church_id = ?", [userId, churchId]);
+    conn.query('UPDATE user_invitations SET accepted = 1 WHERE user_id = ? AND church_id = ? AND accepted = 0', [userId, churchId]);
+  });
+}
+
 async function loadChurchTimeZone(churchId) {
   const rows = await Database.queryForChurch(
     churchId,
@@ -482,7 +489,7 @@ router.post('/verify-code',
       res.cookie('authToken', token, cookieOptions);
 
       try {
-        await Database.queryForChurch(userChurchId, "UPDATE users SET last_login_at = datetime('now') WHERE id = ?", [fullUser.id]);
+        await recordLogin(userChurchId, fullUser.id);
       } catch (e) {
         console.warn('⚠️  Failed to update last_login_at:', e.message);
       }
@@ -637,7 +644,7 @@ router.post('/switch-church',
         { expiresIn: process.env.JWT_EXPIRE || '30d' }
       );
 
-      await Database.queryForChurch(targetChurchId, "UPDATE users SET last_login_at = datetime('now') WHERE id = ?", [targetUser.id]);
+      await recordLogin(targetChurchId, targetUser.id);
 
       logger.info('Church switch', {
         fromChurchId: user.church_id,

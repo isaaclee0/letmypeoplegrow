@@ -1,8 +1,10 @@
 const express = require('express');
 const Database = require('../config/database');
 const { verifyToken, requireRole } = require('../middleware/auth');
-const { sendInvitationEmail } = require('../utils/email');
-const { getAppUrl } = require('../utils/appUrl');
+const { isEmail } = require('validator');
+const { accountError, createPendingUser } = require('../services/pendingUsers');
+const { sendInvitationNotice } = require('../services/invitationDelivery');
+const { getChurchCountry, getInternationalFormat } = require('../utils/sms');
 
 const router = express.Router();
 router.use(verifyToken);
@@ -216,82 +218,31 @@ router.post('/:id/convert-to-user', requireRole(['admin', 'coordinator']), async
       return res.status(400).json({ error: 'Role must be "coordinator" or "attendance_taker"' });
     }
 
-    const [contact] = await Database.query(
-      `SELECT * FROM contacts WHERE id = ? AND church_id = ? AND is_active = 1`,
-      [id, req.user.church_id]
-    );
-    if (!contact) return res.status(404).json({ error: 'Contact not found' });
-
-    if (!contact.email) {
-      return res.status(400).json({
-        error: 'Contact must have an email address to be converted to a user'
+    const churchId = req.user.church_id;
+    const country = await getChurchCountry();
+    const user = await Database.transactionForChurch(churchId, conn => {
+      const [contact] = conn.query('SELECT * FROM contacts WHERE id = ? AND church_id = ? AND is_active = 1', [id, churchId]);
+      if (!contact) throw accountError(404, 'Contact not found');
+      const email = contact.email?.trim().toLowerCase();
+      if (!email || !isEmail(email)) throw accountError(400, 'A valid contact email is required to invite this user.');
+      const mobileNumber = contact.mobile_number ? getInternationalFormat(contact.mobile_number, country) : null;
+      if (contact.mobile_number && !mobileNumber) throw accountError(400, 'Update the contact’s mobile number before inviting them.');
+      const userId = createPendingUser(conn, req.user, {
+        email, mobileNumber, primaryContactMethod: mobileNumber ? (contact.primary_contact_method || 'email') : 'email',
+        firstName: contact.first_name, lastName: contact.last_name, role,
       });
-    }
+      conn.query(`UPDATE family_caregivers SET caregiver_type = 'user', user_id = ?, contact_id = NULL
+        WHERE contact_id = ? AND church_id = ?`, [userId, id, churchId]);
+      conn.query("UPDATE contacts SET is_active = 0, updated_at = datetime('now') WHERE id = ? AND church_id = ?", [id, churchId]);
+      return conn.query('SELECT * FROM users WHERE id = ? AND church_id = ?', [userId, churchId])[0];
+    }, { immediate: true, withRegistry: true });
 
-    const [existingUser] = await Database.query(
-      `SELECT id FROM users WHERE email = ? AND church_id = ?`,
-      [contact.email, req.user.church_id]
-    );
-    if (existingUser) {
-      return res.status(409).json({
-        error: `A user with email ${contact.email} already exists`
-      });
-    }
-
-    let newUser;
-    await Database.transaction(async (conn) => {
-      const userResult = await conn.query(
-        `INSERT INTO users (church_id, email, mobile_number, primary_contact_method, first_name, last_name, role, is_active, is_invited)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`,
-        [
-          req.user.church_id,
-          contact.email,
-          contact.mobile_number || null,
-          contact.primary_contact_method || 'email',
-          contact.first_name,
-          contact.last_name,
-          role,
-        ]
-      );
-      const newUserId = userResult.insertId;
-
-      await conn.query(
-        `UPDATE family_caregivers
-         SET caregiver_type = 'user', user_id = ?, contact_id = NULL
-         WHERE contact_id = ? AND church_id = ?`,
-        [newUserId, id, req.user.church_id]
-      );
-
-      await conn.query(
-        `UPDATE contacts SET is_active = 0, updated_at = datetime('now') WHERE id = ? AND church_id = ?`,
-        [id, req.user.church_id]
-      );
-
-      const [created] = await conn.query(`SELECT * FROM users WHERE id = ?`, [newUserId]);
-      newUser = created;
+    const deliveryWarning = await sendInvitationNotice(req, {
+      firstName: user.first_name, lastName: user.last_name, email: user.email, role: user.role,
     });
-
-    // Register user in registry so OTC login routing works
-    Database.registerUserLookup(newUser.id, newUser.email, newUser.mobile_number || null, req.user.church_id);
-
-    // Send invitation email outside transaction (network call)
-    try {
-      const loginLink = `${getAppUrl(req)}/login`;
-      await sendInvitationEmail(
-        newUser.email,
-        newUser.first_name,
-        newUser.last_name,
-        newUser.role,
-        loginLink,
-        { first_name: req.user.first_name, last_name: req.user.last_name }
-      );
-    } catch (emailErr) {
-      console.error('Failed to send invitation email after conversion:', emailErr);
-      // Don't fail the request — user was created successfully
-    }
-
-    res.json({ user: newUser });
+    res.json({ user, deliveryWarning });
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
     console.error('Failed to convert contact to user:', error);
     res.status(500).json({ error: 'Failed to convert contact to user' });
   }

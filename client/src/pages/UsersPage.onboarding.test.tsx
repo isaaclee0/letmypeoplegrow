@@ -128,3 +128,13 @@ test('ordinary Users entry leaves the existing invitation form closed', async ()
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   expect(screen.queryByRole('link', { name: 'Back to setup' })).not.toBeInTheDocument();
 });
+
+test('the Users page explains when the account exists but delivery failed', async () => {
+  const user = userEvent.setup();
+  sendInvitation.mockResolvedValue(Response.json({ deliveryWarning: 'Account created. The invitation email could not be sent.' }));
+  renderUsers('/app/users');
+  await user.click(await screen.findByRole('button', { name: 'Invite User' }));
+  const confirm = await fillInviteForm(user);
+  await user.click(within(confirm).getByRole('button', { name: 'Send Invitation' }));
+  expect(await screen.findByText('Account created. The invitation email could not be sent.')).toBeInTheDocument();
+});

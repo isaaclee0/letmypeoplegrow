@@ -210,6 +210,7 @@ const UsersPage: React.FC = () => {
   // Modal states
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [inviteError, setInviteError] = useState('');
+  const [deliveryWarning, setDeliveryWarning] = useState('');
   const [showUserDetails, setShowUserDetails] = useState(false);
   const [showAssignGatherings, setShowAssignGatherings] = useState(false);
   const [showEditUserModal, setShowEditUserModal] = useState(false);
@@ -373,7 +374,8 @@ const UsersPage: React.FC = () => {
   const handleConvertToUser = async () => {
     if (!convertingContact) return;
     try {
-      await contactsAPI.convertToUser(convertingContact.id, convertRole);
+      const result = await contactsAPI.convertToUser(convertingContact.id, convertRole);
+      setDeliveryWarning(result.deliveryWarning || '');
       setContacts(prev => prev.filter(c => c.id !== convertingContact.id));
       setShowConvertModal(false);
       setConvertingContact(null);
@@ -449,6 +451,7 @@ const UsersPage: React.FC = () => {
   const handleSendInvitation = () => {
     setInviteError('');
     setSuccess('');
+    setDeliveryWarning('');
     if (validateInviteForm()) setShowInviteConfirmation(true);
   };
 
@@ -472,18 +475,20 @@ const UsersPage: React.FC = () => {
         credentials: 'include',
         body: JSON.stringify({ ...inviteForm, primaryContactMethod })
       });
+      const data = await response.json().catch(() => null);
       if (!response.ok) {
-        const data = await response.json().catch(() => null);
         const message = data?.error || data?.errors?.[0]?.msg;
         setInviteError(typeof message === 'string' ? message : 'Failed to send invitation. Please try again.');
         return;
       }
+      const warning = typeof data?.deliveryWarning === 'string' ? data.deliveryWarning : '';
       if (onboardingInvite) {
-        navigate('/app/onboarding?invited=1', { replace: true });
+        navigate('/app/onboarding?invited=1', { replace: true, state: { deliveryWarning: warning } });
         return;
       }
       
-      setSuccess('User invited successfully! They can now log in using their email or mobile number with a one-time code.');
+      setDeliveryWarning(warning);
+      if (!warning) setSuccess('User invited successfully! They can now log in using their email or mobile number with a one-time code.');
       setShowInviteModal(false);
       setInviteForm({
         firstName: '',
@@ -868,6 +873,7 @@ const UsersPage: React.FC = () => {
       {pageHeading}
 
       {/* Alerts */}
+      {deliveryWarning && <p role="status" className="rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-200">{deliveryWarning}</p>}
       {error && (
         <div className="bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md p-4">
           <div className="flex">

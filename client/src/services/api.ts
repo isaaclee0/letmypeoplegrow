@@ -1599,7 +1599,7 @@ export const contactsAPI = {
     api.delete(`/contacts/${contactId}/families/${familyId}`).then(r => r.data),
 
   convertToUser: (contactId: number, role: 'coordinator' | 'attendance_taker') =>
-    api.post(`/contacts/${contactId}/convert-to-user`, { role }).then(r => r.data.user),
+    api.post(`/contacts/${contactId}/convert-to-user`, { role }).then(r => r.data),
 };
 
 export default api;

@@ -775,6 +775,7 @@ CREATE INDEX IF NOT EXISTS idx_hr_session ON headcount_records(session_id);
 
 CREATE TABLE IF NOT EXISTS user_invitations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
   email TEXT,
   mobile_number TEXT,
   primary_contact_method TEXT DEFAULT 'email' CHECK(primary_contact_method IN ('email', 'sms')),
@@ -793,6 +794,7 @@ CREATE TABLE IF NOT EXISTS user_invitations (
 CREATE INDEX IF NOT EXISTS idx_inv_token ON user_invitations(invitation_token);
 CREATE INDEX IF NOT EXISTS idx_inv_email ON user_invitations(email);
 CREATE INDEX IF NOT EXISTS idx_inv_church ON user_invitations(church_id);
+CREATE INDEX IF NOT EXISTS idx_inv_user ON user_invitations(church_id, user_id);
 
 CREATE TABLE IF NOT EXISTS notification_rules (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

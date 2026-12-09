@@ -1302,3 +1302,16 @@ test('getChurchDb adds the setup_review run trigger to a table that already allo
     );
   });
 });
+
+test('simultaneous account transactions in different churches share the login registry without blocking each other', async () => {
+  await withTestChurchDb(async churchId => {
+    const otherId = 'other_inviting_church';
+    Database.ensureChurch(otherId, 'Other church');
+    Database.getChurchDb(otherId).pragma('busy_timeout = 50');
+    await Promise.all([churchId, otherId].map(id => Database.transactionForChurch(id, conn => {
+      conn.query('INSERT INTO login_registry.user_lookup (church_id, user_id, email) VALUES (?, 1, ?)', [id, 'team@example.com']);
+    }, { immediate: true, withRegistry: true })));
+    const rows = await Database.registryQuery('SELECT church_id FROM user_lookup WHERE email = ?', ['team@example.com']);
+    assert.deepEqual(new Set(rows.map(row => row.church_id)), new Set([churchId, otherId]));
+  });
+});

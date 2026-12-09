@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { gatheringsAPI, onboardingAPI, type GatheringType, type GuidedOnboardingState, type GuidedOnboardingStatus } from '../services/api';
 import GatheringWizard from '../components/onboarding/GatheringWizard';
@@ -28,6 +28,7 @@ function resumeState(status: GuidedOnboardingStatus, gatherings: GatheringType[]
 }
 
 export default function GuidedOnboardingPage() {
+  const deliveryWarning = useLocation().state?.deliveryWarning;
   const { user, refreshUserData, refreshOnboardingStatus } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
@@ -160,7 +161,7 @@ export default function GuidedOnboardingPage() {
           <button className={secondary} disabled={busy || !status.canFinish} onClick={() => void finish(true)}>Not now</button>
           {params.get('invited') === '1' && <button className={primary} disabled={busy} onClick={() => void finish(false)}>Finish setup</button>}
         </div>
-        {params.get('invited') === '1' && <p role="status" className="text-green-700 dark:text-green-300">User invited. You can invite another person or finish setup.</p>}
+        {params.get('invited') === '1' && <p role="status" className={deliveryWarning ? 'text-amber-800 dark:text-amber-200' : 'text-green-700 dark:text-green-300'}>{deliveryWarning || 'User invited.'} You can invite another person or finish setup.</p>}
         <button className="text-sm text-gray-600 underline dark:text-gray-300" disabled={busy} onClick={() => void transition(hasStandard ? 'people' : 'gathering-created')}>Back</button>
       </div>}
     </section>

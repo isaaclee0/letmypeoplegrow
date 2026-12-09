@@ -5,6 +5,9 @@ const { verifyToken, requireRole, auditLog } = require('../middleware/auth');
 const { getChurchCountry, validatePhoneNumber, getInternationalFormat } = require('../utils/sms');
 const { processApiResponse } = require('../utils/caseConverter');
 
+const { accountError, createPendingUser, revokePendingAccess } = require('../services/pendingUsers');
+const { pendingUserFields, readPendingUser } = require('./pendingUserInput');
+
 const router = express.Router();
 // Update current user's own profile (any authenticated user)
 router.put('/me', 
@@ -231,121 +234,19 @@ router.get('/:id', requireRole(['admin', 'coordinator']), async (req, res) => {
 router.post('/', 
   requireRole(['admin', 'coordinator']),
   auditLog('CREATE_USER'),
-  [
-    body('email')
-      .optional()
-      .isEmail()
-      .normalizeEmail()
-      .withMessage('Please provide a valid email address'),
-    body('mobileNumber')
-      .optional()
-      .custom(async (value) => {
-        if (value) {
-          const countryCode = await getChurchCountry();
-          if (!validatePhoneNumber(value, countryCode)) {
-            throw new Error(`Please provide a valid phone number for ${countryCode}`);
-          }
-        }
-        return true;
-      }),
-    body('primaryContactMethod')
-      .optional()
-      .isIn(['email', 'sms'])
-      .withMessage('Primary contact method must be email or sms'),
-    body('role')
-      .isIn(['coordinator', 'attendance_taker'])
-      .withMessage('Invalid role'),
-    body('firstName')
-      .trim()
-      .isLength({ min: 1 })
-      .withMessage('First name is required'),
-    body('lastName')
-      .trim()
-      .isLength({ min: 1 })
-      .withMessage('Last name is required')
-  ],
+  pendingUserFields,
+  readPendingUser,
   async (req, res) => {
     try {
-      const errors = validationResult(req);
-      if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
-      }
-
-      const { email, mobileNumber, primaryContactMethod, role, firstName, lastName } = req.body;
-
-      // Coordinators cannot create admin users
-      if (req.user.role === 'coordinator' && role === 'admin') {
-        return res.status(403).json({ error: 'Coordinators cannot create admin users' });
-      }
-
-      // Validate that at least one contact method is provided
-      if (!email && !mobileNumber) {
-        return res.status(400).json({ error: 'Either email or mobile number must be provided' });
-      }
-
-      // If primary method provided, ensure corresponding contact exists
-      if (primaryContactMethod === 'email' && !email) {
-        return res.status(400).json({ error: 'Email is required when primary contact method is email' });
-      }
-      if (primaryContactMethod === 'sms' && !mobileNumber) {
-        return res.status(400).json({ error: 'Mobile number is required when primary contact method is SMS' });
-      }
-
-      // Normalize mobile number if provided
-      let normalizedMobile = null;
-      if (mobileNumber) {
-        const countryCode = await getChurchCountry();
-        normalizedMobile = getInternationalFormat(mobileNumber, countryCode);
-        
-        if (!normalizedMobile) {
-          return res.status(400).json({ 
-            error: `Invalid mobile number format for ${countryCode}` 
-          });
-        }
-      }
-
-      // Check for duplicate email or mobile number — global uniqueness
-      if (email) {
-        const emailDup = await Database.query('SELECT id FROM users WHERE email = ?', [email]);
-        if (emailDup.length > 0) {
-          return res.status(409).json({ error: 'This email address is already in use' });
-        }
-      }
-      if (normalizedMobile) {
-        const mobileDup = await Database.query('SELECT id FROM users WHERE mobile_number = ?', [normalizedMobile]);
-        if (mobileDup.length > 0) {
-          return res.status(409).json({ error: 'This phone number is already in use' });
-        }
-      }
-
-      const result = await Database.query(`
-        INSERT INTO users (email, mobile_number, primary_contact_method, role, first_name, last_name, is_invited, church_id)
-        VALUES (?, ?, ?, ?, ?, ?, 1, ?)
-      `, [email || null, normalizedMobile, primaryContactMethod, role, firstName, lastName, req.user.church_id]);
-
-      res.status(201).json({ 
+      const userId = await Database.transactionForChurch(req.user.church_id,
+        conn => createPendingUser(conn, req.user, req.pendingUser), { immediate: true, withRegistry: true });
+      res.status(201).json({
         message: 'User created successfully',
-        userId: result.insertId,
-        user: {
-          id: result.insertId,
-          email: email || null,
-          mobileNumber: normalizedMobile,
-          primaryContactMethod: primaryContactMethod,
-          role: role,
-          firstName: firstName,
-          lastName: lastName,
-          isActive: true,
-          isInvited: true,
-          firstLoginCompleted: false
-        }
+        userId,
+        user: { id: userId, ...req.pendingUser, isActive: true, isInvited: true, firstLoginCompleted: false },
       });
     } catch (error) {
-      if (error.code === 'ER_DUP_ENTRY') {
-        const msg = error.sqlMessage?.includes('unique_mobile')
-          ? 'This phone number is already in use'
-          : 'This email address is already in use';
-        return res.status(409).json({ error: msg });
-      }
+      if (error.status) return res.status(error.status).json({ error: error.message });
       console.error('Create user error:', error);
       res.status(500).json({ error: 'Failed to create user.' });
     }
@@ -552,35 +453,21 @@ router.delete('/:id',
     try {
       const { id } = req.params;
 
-      // Prevent deleting the last admin user
-      if (parseInt(id) === req.user.id) {
-        const adminCount = await Database.query(
-          'SELECT COUNT(*) as count FROM users WHERE role = "admin" AND is_active = 1'
-        );
-        
-        if (adminCount[0].count <= 1) {
-          return res.status(400).json({ error: 'Cannot delete the last admin user' });
+      const churchId = req.user.church_id;
+      await Database.transactionForChurch(churchId, conn => {
+        const [user] = conn.query('SELECT id, email, mobile_number, role, is_active FROM users WHERE id = ? AND church_id = ?', [id, churchId]);
+        if (!user) throw accountError(404, 'User not found');
+        if (user.role === 'admin' && user.is_active) {
+          const [admins] = conn.query("SELECT COUNT(*) AS count FROM users WHERE role = 'admin' AND is_active = 1 AND church_id = ?", [churchId]);
+          if (admins.count <= 1) throw accountError(400, 'Cannot delete the last admin user');
         }
-      }
-
-      // Check if user exists
-      const users = await Database.query(
-        'SELECT id, first_name, last_name FROM users WHERE id = ?',
-        [id]
-      );
-
-      if (users.length === 0) {
-        return res.status(404).json({ error: 'User not found' });
-      }
-
-      // Soft delete by setting is_active to false
-      await Database.query(
-        "UPDATE users SET is_active = 0, updated_at = datetime('now') WHERE id = ?",
-        [id]
-      );
+        revokePendingAccess(conn, churchId, user);
+        conn.query("UPDATE users SET is_active = 0, updated_at = datetime('now') WHERE id = ? AND church_id = ?", [id, churchId]);
+      }, { immediate: true });
 
       res.json({ message: 'User deactivated successfully' });
     } catch (error) {
+      if (error.status) return res.status(error.status).json({ error: error.message });
       console.error('Delete user error:', error);
       res.status(500).json({ error: 'Failed to delete user.' });
     }
@@ -682,10 +569,10 @@ router.post('/:userId/gatherings',
         `, [userId, gatheringId, req.user.id, req.user.church_id]);
       }
 
-      // Mark first login as completed if user now has assignments
+      // Assignments can finish setup for someone who has already signed in.
       await Database.query(
-        'UPDATE users SET first_login_completed = 1 WHERE id = ?',
-        [userId]
+        'UPDATE users SET first_login_completed = 1 WHERE id = ? AND church_id = ? AND last_login_at IS NOT NULL',
+        [userId, req.user.church_id]
       );
 
 

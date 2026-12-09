@@ -155,7 +155,7 @@ const sendInvitationSMS = async (phoneNumber, firstName, lastName, role, invitat
 
     const roleDisplayName = role === 'attendance_taker' ? 'Attendance Taker' : role === 'coordinator' ? 'Coordinator' : role;
     const inviterName = `${invitedBy.first_name || invitedBy.firstName || ''} ${invitedBy.last_name || invitedBy.lastName || ''}`.trim();
-    const messageBody = `Hi ${firstName}! ${inviterName} invited you to Let My People Grow as a ${roleDisplayName}. Accept: ${invitationLink} (7 days)`;
+    const messageBody = `Hi ${firstName}! ${inviterName} invited you to Let My People Grow as a ${roleDisplayName}. Sign in with a one-time code: ${invitationLink}`;
 
     const response = await fetch(CRAZYTEL_API_URL, {
       method: 'POST',
